@@ -72,6 +72,12 @@ function main() {
                 let hookContent = fs.readFileSync(hookPath, 'utf8');
                 let modified = false;
 
+                // Ensure npm install runs before npm run build so dependency upgrades always match .next output
+                if (hookContent.includes('npm run build') && !hookContent.includes('npm install') && !hookContent.includes('npm ci')) {
+                    hookContent = hookContent.replace(/npm run build/, 'npm install --no-audit --no-fund && npm run build');
+                    modified = true;
+                }
+
                 // Match both "pm2 reload ..." and "pm2 restart ..."
                 const pm2Regex = /pm2\s+(reload|restart)\s+([^\n]+)/g;
 
