@@ -22,6 +22,7 @@ if sys.platform == "win32":
 from netcrawl.crawler.engine import NetworkCrawler
 from netcrawl.models import DeviceStatus
 from netcrawl.scheduler.job_runner import CrawlScheduler, diff_snapshots
+from netcrawl.security.env_cipher import decrypt_if_encrypted
 from netcrawl.storage.database import DatabaseManager
 from netcrawl.topology.analyzer import TopologyAnalyzer
 from netcrawl.tracer.path_tracer import PathTracer
@@ -47,8 +48,8 @@ def load_credential_profiles(default_user, default_pass, default_secret, default
             p_name = k[len("NETCRAWL_PROFILE_"):-len("_USER")].upper()
             profiles[p_name] = {
                 "username": v.strip(),
-                "password": os.environ.get(f"NETCRAWL_PROFILE_{p_name}_PASS", ""),
-                "secret": os.environ.get(f"NETCRAWL_PROFILE_{p_name}_SECRET", ""),
+                "password": decrypt_if_encrypted(os.environ.get(f"NETCRAWL_PROFILE_{p_name}_PASS", "")),
+                "secret": decrypt_if_encrypted(os.environ.get(f"NETCRAWL_PROFILE_{p_name}_SECRET", "")),
                 "key_file": os.environ.get(f"NETCRAWL_PROFILE_{p_name}_KEY_FILE"),
                 "port": int(os.environ.get(f"NETCRAWL_PROFILE_{p_name}_PORT", 22)),
             }
@@ -78,8 +79,8 @@ def load_credential_profiles(default_user, default_pass, default_secret, default
         if cooper_fb2_u:
             profiles["COOPER_LOCAL2"] = {
                 "username": cooper_fb2_u.strip(),
-                "password": os.getenv("NETCRAWL_PROFILE_COOPER_LOCAL2_PASS") or os.getenv("NETCRAWL_COOPER_LOCAL2_PASS") or os.getenv("NETCRAWL_FALLBACK_PASS_2", ""),
-                "secret": os.getenv("NETCRAWL_PROFILE_COOPER_LOCAL2_SECRET") or os.getenv("NETCRAWL_COOPER_LOCAL2_SECRET") or os.getenv("NETCRAWL_FALLBACK_SECRET_2", ""),
+                "password": decrypt_if_encrypted(os.getenv("NETCRAWL_PROFILE_COOPER_LOCAL2_PASS") or os.getenv("NETCRAWL_COOPER_LOCAL2_PASS") or os.getenv("NETCRAWL_FALLBACK_PASS_2", "")),
+                "secret": decrypt_if_encrypted(os.getenv("NETCRAWL_PROFILE_COOPER_LOCAL2_SECRET") or os.getenv("NETCRAWL_COOPER_LOCAL2_SECRET") or os.getenv("NETCRAWL_FALLBACK_SECRET_2", "")),
                 "port": 22
             }
         elif len(fallback_creds) > 1:
@@ -97,8 +98,8 @@ def load_credential_profiles(default_user, default_pass, default_secret, default
     if crmc_u and "CRMC_TACACS" not in profiles:
         profiles["CRMC_TACACS"] = {
             "username": crmc_u.strip(),
-            "password": os.getenv("NETCRAWL_CRMC_PASS", ""),
-            "secret": os.getenv("NETCRAWL_CRMC_SECRET", ""),
+            "password": decrypt_if_encrypted(os.getenv("NETCRAWL_CRMC_PASS", "")),
+            "secret": decrypt_if_encrypted(os.getenv("NETCRAWL_CRMC_SECRET", "")),
             "key_file": os.getenv("NETCRAWL_CRMC_KEY_FILE"),
             "port": int(os.getenv("NETCRAWL_CRMC_PORT", 22))
         }
@@ -106,16 +107,16 @@ def load_credential_profiles(default_user, default_pass, default_secret, default
     if crmc_fb1_u and "CRMC_LOCAL" not in profiles:
         profiles["CRMC_LOCAL"] = {
             "username": crmc_fb1_u.strip(),
-            "password": os.getenv("NETCRAWL_CRMC_FALLBACK_PASS_1") or os.getenv("NETCRAWL_CRMC_LOCAL_PASS", ""),
-            "secret": os.getenv("NETCRAWL_CRMC_FALLBACK_SECRET_1") or os.getenv("NETCRAWL_CRMC_LOCAL_SECRET", ""),
+            "password": decrypt_if_encrypted(os.getenv("NETCRAWL_CRMC_FALLBACK_PASS_1") or os.getenv("NETCRAWL_CRMC_LOCAL_PASS", "")),
+            "secret": decrypt_if_encrypted(os.getenv("NETCRAWL_CRMC_FALLBACK_SECRET_1") or os.getenv("NETCRAWL_CRMC_LOCAL_SECRET", "")),
             "port": 22
         }
     crmc_fb2_u = os.getenv("NETCRAWL_CRMC_FALLBACK_USER_2") or os.getenv("NETCRAWL_CRMC_TERTIARY_USER")
     if crmc_fb2_u and "CRMC_TERTIARY" not in profiles:
         profiles["CRMC_TERTIARY"] = {
             "username": crmc_fb2_u.strip(),
-            "password": os.getenv("NETCRAWL_CRMC_FALLBACK_PASS_2") or os.getenv("NETCRAWL_CRMC_TERTIARY_PASS", ""),
-            "secret": os.getenv("NETCRAWL_CRMC_FALLBACK_SECRET_2") or os.getenv("NETCRAWL_CRMC_TERTIARY_SECRET", ""),
+            "password": decrypt_if_encrypted(os.getenv("NETCRAWL_CRMC_FALLBACK_PASS_2") or os.getenv("NETCRAWL_CRMC_TERTIARY_PASS", "")),
+            "secret": decrypt_if_encrypted(os.getenv("NETCRAWL_CRMC_FALLBACK_SECRET_2") or os.getenv("NETCRAWL_CRMC_TERTIARY_SECRET", "")),
             "port": 22
         }
     return profiles
@@ -132,8 +133,8 @@ def cmd_crawl(args, cfg: dict):
         password = getpass.getpass(f"Enter SSH password for '{username}': ")
         secret = getpass.getpass("Enter Enable secret (press Enter if none): ")
     else:
-        password = args.password or os.getenv("NETCRAWL_PASS") or cfg.get("crawler", {}).get("credentials", {}).get("password", "cisco")
-        secret = args.secret or os.getenv("NETCRAWL_SECRET") or cfg.get("crawler", {}).get("credentials", {}).get("secret", "")
+        password = decrypt_if_encrypted(args.password or os.getenv("NETCRAWL_PASS") or cfg.get("crawler", {}).get("credentials", {}).get("password", "cisco"))
+        secret = decrypt_if_encrypted(args.secret or os.getenv("NETCRAWL_SECRET") or cfg.get("crawler", {}).get("credentials", {}).get("secret", ""))
 
     key_file = args.key_file or os.getenv("NETCRAWL_KEY_FILE") or cfg.get("crawler", {}).get("credentials", {}).get("key_file")
     
@@ -148,8 +149,8 @@ def cmd_crawl(args, cfg: dict):
                 fallback_creds = [
                     {
                         "username": str(f.get("username", "")).strip(),
-                        "password": str(f.get("password", "")),
-                        "secret": str(f.get("secret", "")),
+                        "password": decrypt_if_encrypted(str(f.get("password", ""))),
+                        "secret": decrypt_if_encrypted(str(f.get("secret", ""))),
                         "key_file": f.get("key_file")
                     }
                     for f in parsed if f.get("username") or f.get("password")
@@ -163,8 +164,8 @@ def cmd_crawl(args, cfg: dict):
         if fb_single_u:
             fallback_creds.append({
                 "username": fb_single_u.strip(),
-                "password": os.getenv("NETCRAWL_FALLBACK_PASS", ""),
-                "secret": os.getenv("NETCRAWL_FALLBACK_SECRET", "")
+                "password": decrypt_if_encrypted(os.getenv("NETCRAWL_FALLBACK_PASS", "")),
+                "secret": decrypt_if_encrypted(os.getenv("NETCRAWL_FALLBACK_SECRET", ""))
             })
 
         # Check for indexed environment variables (e.g. NETCRAWL_FALLBACK_USER_1, NETCRAWL_FALLBACK_PASS_1, NETCRAWL_FALLBACK_SECRET_1)
@@ -173,8 +174,8 @@ def cmd_crawl(args, cfg: dict):
             fb_u = os.getenv(f"NETCRAWL_FALLBACK_USER_{idx}")
             if not fb_u:
                 break
-            fb_p = os.getenv(f"NETCRAWL_FALLBACK_PASS_{idx}", "")
-            fb_s = os.getenv(f"NETCRAWL_FALLBACK_SECRET_{idx}", "")
+            fb_p = decrypt_if_encrypted(os.getenv(f"NETCRAWL_FALLBACK_PASS_{idx}", ""))
+            fb_s = decrypt_if_encrypted(os.getenv(f"NETCRAWL_FALLBACK_SECRET_{idx}", ""))
             fallback_creds.append({
                 "username": fb_u.strip(),
                 "password": fb_p,
