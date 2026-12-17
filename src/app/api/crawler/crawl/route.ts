@@ -508,7 +508,8 @@ async function persistLatestSnapshot(
         if (isReachable || isTelnet) {
             try {
                 const isCrmc = canon.startsWith("crm") || canon.startsWith("crmc") || (dev.site_info?.site || "").toUpperCase() === "CRM";
-                const workingCred = isReachable ? (dev.credential_used || (isCrmc ? "CRMC_TACACS" : "COOPER_TACACS")) : (isCrmc ? "CRMC_TACACS" : "COOPER_TACACS");
+                const rawCred = dev.credential_used ? String(dev.credential_used).replace(/\s*\(telnet\)\s*$/i, "").trim().toUpperCase() : "";
+                const workingCred = isReachable ? (rawCred || (isCrmc ? "CRMC_TACACS" : "COOPER_TACACS")) : (isCrmc ? "CRMC_TACACS" : "COOPER_TACACS");
                 const proto = isTelnet ? "TELNET" : "SSH";
                 const port = isTelnet ? 23 : 22;
 
@@ -531,6 +532,7 @@ async function persistLatestSnapshot(
                         createdBy: userName
                     },
                     update: {
+                        ...(dev.ip_address ? { ipAddress: dev.ip_address } : {}),
                         credentialProfile: workingCred,
                         protocolOverride: proto,
                         portOverride: port,

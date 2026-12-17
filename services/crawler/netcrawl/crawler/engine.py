@@ -235,21 +235,28 @@ class NetworkCrawler:
                 target_port = int(dev_override.get("portOverride") or 22)
 
         # Build candidate credential list: [(label, cred_dict), ...]
+        # Pinned profile from CrawlerDeviceOverride always goes FIRST to guarantee 1-shot auth
+        # with zero wasted sign-in attempts; remaining domain profiles follow only if pinned auth fails.
         creds_to_try = []
-        if dev_override and dev_override.get("credentialProfile"):
-            prof_key = dev_override["credentialProfile"].upper()
-            if prof_key in self.credential_profiles:
-                creds_to_try.append((prof_key, self.credential_profiles[prof_key]))
+        seen_profiles = set()
 
-        if not creds_to_try:
-            if is_crmc:
-                for pk in ["CRMC_TACACS", "CRMC_LOCAL", "CRMC_TERTIARY"]:
-                    if pk in self.credential_profiles:
-                        creds_to_try.append((pk, self.credential_profiles[pk]))
-            else:
-                for pk in ["COOPER_TACACS", "COOPER_LOCAL", "COOPER_LOCAL2"]:
-                    if pk in self.credential_profiles:
-                        creds_to_try.append((pk, self.credential_profiles[pk]))
+        def _add_profile(pk: str) -> None:
+            if pk and pk not in seen_profiles and pk in self.credential_profiles:
+                seen_profiles.add(pk)
+                creds_to_try.append((pk, self.credential_profiles[pk]))
+
+        if dev_override and dev_override.get("credentialProfile"):
+            # Strip legacy " (Telnet)" suffix so pinned profiles always resolve cleanly
+            prof_key = re.sub(r"\s*\(telnet\)\s*$", "", str(dev_override["credentialProfile"]), flags=re.IGNORECASE).strip().upper()
+            _add_profile(prof_key)
+
+        domain_profiles = (
+            ["CRMC_TACACS", "CRMC_LOCAL", "CRMC_TERTIARY"]
+            if is_crmc
+            else ["COOPER_TACACS", "COOPER_LOCAL", "COOPER_LOCAL2"]
+        )
+        for pk in domain_profiles:
+            _add_profile(pk)
 
         # Final fallback to standard CLI/config credentials if profiles not configured
         if not creds_to_try:
