@@ -87,7 +87,8 @@ export function decryptEnvValue(value: string | undefined | null, keyFileOverrid
 
 /**
  * Scans process.env and transparently decrypts any value prefixed with `enc:v1:` in memory.
- * Plaintext values are left untouched. Safe to call multiple times (idempotent).
+ * Also assembles `process.env.DATABASE_URL` from DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD
+ * when `DATABASE_URL` is not explicitly set. Plaintext values are left untouched.
  */
 export function hydrateEncryptedEnv(): number {
     let decryptedCount = 0;
@@ -101,5 +102,17 @@ export function hydrateEncryptedEnv(): number {
             }
         }
     }
+
+    // Assemble DATABASE_URL in memory from split DB_* variables if DATABASE_URL is not set
+    if (!process.env.DATABASE_URL && process.env.DB_HOST && process.env.DB_NAME && process.env.DB_USER && process.env.DB_PASSWORD) {
+        const host = process.env.DB_HOST.trim();
+        const port = (process.env.DB_PORT || "5432").trim();
+        const name = process.env.DB_NAME.trim();
+        const schema = (process.env.DB_SCHEMA || "public").trim();
+        const user = encodeURIComponent(process.env.DB_USER);
+        const pass = encodeURIComponent(process.env.DB_PASSWORD);
+        process.env.DATABASE_URL = `postgresql://${user}:${pass}@${host}:${port}/${name}?schema=${encodeURIComponent(schema)}`;
+    }
+
     return decryptedCount;
 }
