@@ -88,13 +88,27 @@ def decrypt_if_encrypted(value: Optional[str], key_file: Optional[str] = None) -
     return AESGCM(key).decrypt(nonce, ct, b"netcrawl-env-v1").decode("utf-8")
 
 
+def _prompt_and_encrypt(var_name: Optional[str]) -> Optional[str]:
+    prompt_label = f"Enter value for {var_name} (hidden): " if var_name else "Enter value to encrypt (hidden): "
+    secret = getpass.getpass(prompt_label)
+    if not secret:
+        print("Skipped: empty input.")
+        return None
+    confirm = getpass.getpass("Confirm value (hidden): ")
+    if secret != confirm:
+        print("Skipped: entries did not match — nothing generated.")
+        return None
+    return encrypt_secret(secret)
+
+
 def _cli() -> int:
-    if len(sys.argv) < 2 or sys.argv[1] not in ("init-key", "encrypt", "decrypt"):
+    if len(sys.argv) < 2 or sys.argv[1] not in ("init-key", "encrypt", "batch", "decrypt"):
         print(
             "Usage:\n"
-            "  python3 env_cipher.py init-key [path]      # Generate chmod-600 master key\n"
-            "  python3 env_cipher.py encrypt [VAR_NAME]   # Prompt twice (hidden) & print enc:v1:...\n"
-            "  python3 env_cipher.py decrypt <token>      # Verify decryption\n"
+            "  python3 env_cipher.py init-key [path]              # Generate chmod-600 master key\n"
+            "  python3 env_cipher.py encrypt [VAR1 VAR2 ...]      # Encrypt one or more vars (hidden double-entry)\n"
+            "  python3 env_cipher.py batch                        # Interactive loop for multiple vars\n"
+            "  python3 env_cipher.py decrypt <token>              # Verify decryption\n"
         )
         return 1
 
@@ -115,22 +129,50 @@ def _cli() -> int:
         return 0
 
     if cmd == "encrypt":
-        var_name = sys.argv[2].strip() if len(sys.argv) > 2 else None
-        prompt_label = f"Enter value for {var_name} (hidden): " if var_name else "Enter value to encrypt (hidden): "
-        secret = getpass.getpass(prompt_label)
-        if not secret:
-            print("Aborted: empty input.")
-            return 1
-        confirm = getpass.getpass("Confirm value (hidden): ")
-        if secret != confirm:
-            print("Aborted: entries did not match — nothing generated.")
-            return 1
-        token = encrypt_secret(secret)
-        print("\nVerified match. Paste this into /opt/linux-dash/.env:")
-        if var_name:
-            print(f'{var_name}="{token}"')
+        var_names = [a.strip() for a in sys.argv[2:] if a.strip()]
+        if len(var_names) <= 1:
+            var_name = var_names[0] if var_names else None
+            token = _prompt_and_encrypt(var_name)
+            if not token:
+                return 1
+            print("\nVerified match. Paste this into /opt/linux-dash/.env:")
+            print(f'{var_name}="{token}"' if var_name else token)
+            return 0
+
+        results: list[tuple[str, str]] = []
+        for var_name in var_names:
+            while True:
+                token = _prompt_and_encrypt(var_name)
+                if token:
+                    print(f"Verified match for {var_name}.\n")
+                    results.append((var_name, token))
+                    break
+                retry = input(f"Retry {var_name}? [Y/n]: ").strip().lower()
+                if retry == "n":
+                    break
+        if results:
+            print("\nPaste these into /opt/linux-dash/.env:")
+            for k, tok in results:
+                print(f'{k}="{tok}"')
+        return 0
+
+    if cmd == "batch":
+        print("Interactive batch encryption (press Enter on empty variable name when done).\n")
+        results: list[tuple[str, str]] = []
+        while True:
+            var_name = input("Variable name (e.g. AD_BIND_PASSWORD, or Enter to finish): ").strip()
+            if not var_name:
+                break
+            token = _prompt_and_encrypt(var_name)
+            if token:
+                print(f"Verified match for {var_name}.\n")
+                results.append((var_name, token))
+        if results:
+            print("\nPaste these into /opt/linux-dash/.env:")
+            for k, tok in results:
+                print(f'{k}="{tok}"')
         else:
-            print(token)
+            print("No variables encrypted.")
         return 0
 
     if cmd == "decrypt":
