@@ -169,7 +169,9 @@ class MerakiCrawlerEnricher:
 
     @staticmethod
     def _load_api_key() -> Optional[str]:
-        env_val = os.environ.get("MERAKI_API_KEY", "").strip()
+        from netcrawl.security.env_cipher import decrypt_if_encrypted
+
+        env_val = decrypt_if_encrypted(os.environ.get("MERAKI_API_KEY", "")).strip()
         if len(env_val) > 10:
             return env_val
 
@@ -182,7 +184,7 @@ class MerakiCrawlerEnricher:
                     for line in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
                         s = line.strip()
                         if s.startswith("MERAKI_API_KEY="):
-                            val = s[len("MERAKI_API_KEY="):].strip().strip("\"'")
+                            val = decrypt_if_encrypted(s[len("MERAKI_API_KEY="):].strip().strip("\"'")).strip()
                             if len(val) > 10:
                                 return val
                 except Exception:
