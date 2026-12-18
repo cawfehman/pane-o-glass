@@ -6,6 +6,8 @@ import dotenv from 'dotenv';
 import { getBulkUserAdStatus } from '../../src/lib/ldap';
 import { getCacheTtlDays } from '../../src/lib/iplocate';
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+import { hydrateEncryptedEnv } from "@/lib/env-cipher";
+hydrateEncryptedEnv();
 
 const prisma = new PrismaClient();
 

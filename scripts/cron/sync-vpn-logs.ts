@@ -10,6 +10,8 @@ import { fetchImprivataBatchIndex, matchEventToImprivataSession, formatImprivata
 import { recordAuthFailure, recordAuthSuccess } from '../../src/lib/reputation-ledger';
 import { fillMissingFieldsFromNeighbor, getCacheTtlDays } from '../../src/lib/iplocate';
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+import { hydrateEncryptedEnv } from "@/lib/env-cipher";
+hydrateEncryptedEnv();
 
 const prisma = new PrismaClient();
 

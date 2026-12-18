@@ -28,6 +28,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 PREFIX = "enc:v1:"
 DEFAULT_KEY_PATHS = [
+    "/etc/pane-o-glass/master.key",
     "/etc/pane-o-glass/crawler.key",
 ]
 
@@ -40,6 +41,9 @@ def _load_master_key(key_file_override: Optional[str] = None) -> bytes:
     candidates = []
     if key_file_override:
         candidates.append(key_file_override)
+    pog_key_file = os.getenv("PANE_O_GLASS_MASTER_KEY_FILE")
+    if pog_key_file:
+        candidates.append(pog_key_file)
     env_key_file = os.getenv("NETCRAWL_MASTER_KEY_FILE")
     if env_key_file:
         candidates.append(env_key_file)
@@ -77,7 +81,8 @@ def decrypt_if_encrypted(value: Optional[str], key_file: Optional[str] = None) -
     if not stripped.startswith(PREFIX):
         return value
     token = stripped[len(PREFIX):]
-    raw = base64.urlsafe_b64decode(token.encode("ascii"))
+    padded = token + ("=" * ((4 - len(token) % 4) % 4))
+    raw = base64.urlsafe_b64decode(padded.encode("ascii"))
     nonce, ct = raw[:12], raw[12:]
     key = _load_master_key(key_file)
     return AESGCM(key).decrypt(nonce, ct, b"netcrawl-env-v1").decode("utf-8")

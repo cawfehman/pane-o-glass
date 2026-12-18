@@ -2,6 +2,8 @@ import path from "path";
 import fs from "fs";
 import dotenv from "dotenv";
 dotenv.config({ path: path.resolve(__dirname, "../../.env") });
+import { hydrateEncryptedEnv } from "@/lib/env-cipher";
+hydrateEncryptedEnv();
 
 import { runCitrixLoginAutoShunCycle } from "../../src/lib/netscaler-login-triage";
 import { enqueueExpiredBridgeUnshuns, drainFirewallQueue } from "../../src/lib/firewall-queue";

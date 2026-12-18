@@ -5,6 +5,8 @@ import { OgGraylogClient, classifyM365Url, unwrapUrl, parseDomain, OFFICIAL_M365
 import { sendNotificationMail } from "../../src/lib/smtp";
 
 dotenv.config({ path: path.resolve(__dirname, "../../.env") });
+import { hydrateEncryptedEnv } from "@/lib/env-cipher";
+hydrateEncryptedEnv();
 
 const prisma = new PrismaClient();
 const DEFAULT_ALERT_RECIPIENT = process.env.BEC_ALERT_RECIPIENT || "infosec@cooperhealth.edu";

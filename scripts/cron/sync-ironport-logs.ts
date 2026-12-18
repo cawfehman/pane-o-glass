@@ -5,6 +5,8 @@ import axios from "axios";
 import dotenv from "dotenv";
 
 dotenv.config({ path: path.resolve(__dirname, "../../.env") });
+import { hydrateEncryptedEnv } from "@/lib/env-cipher";
+hydrateEncryptedEnv();
 
 const prisma = new PrismaClient();
 const httpsAgent = new https.Agent({ rejectUnauthorized: false });

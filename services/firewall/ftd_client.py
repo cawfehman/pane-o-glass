@@ -39,6 +39,20 @@ except ImportError:
     sys.exit(1)
 
 
+def _try_decrypt_env(val: str) -> str:
+    """Transparently decrypt enc:v1:... values using the shared Pane-o-Glass AES-256-GCM helper."""
+    if not isinstance(val, str) or not val.strip().startswith("enc:v1:"):
+        return val
+    try:
+        crawler_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "crawler"))
+        if crawler_dir not in sys.path:
+            sys.path.insert(0, crawler_dir)
+        from netcrawl.security.env_cipher import decrypt_if_encrypted
+        return decrypt_if_encrypted(val)
+    except Exception:
+        return val
+
+
 def load_env_file():
     """Lightweight .env file parser to avoid external dependencies like python-dotenv."""
     possible_paths = [
@@ -60,10 +74,14 @@ def load_env_file():
                         if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
                             val = val[1:-1]
                         if key not in os.environ:
-                            os.environ[key] = val
+                            os.environ[key] = _try_decrypt_env(val)
                 break
             except Exception as e:
                 pass
+    # Also decrypt any enc:v1: values already inherited from the parent environment
+    for k, v in list(os.environ.items()):
+        if isinstance(v, str) and v.strip().startswith("enc:v1:"):
+            os.environ[k] = _try_decrypt_env(v)
 
 
 def get_firewalls_config() -> List[Dict[str, Any]]:

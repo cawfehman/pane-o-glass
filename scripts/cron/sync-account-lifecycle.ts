@@ -6,6 +6,8 @@ import dotenv from "dotenv";
 import { getAdaptiveSearchWindow } from "../../src/lib/graylog-backlog-guardian";
 
 dotenv.config({ path: path.resolve(__dirname, "../../.env") });
+import { hydrateEncryptedEnv } from "@/lib/env-cipher";
+hydrateEncryptedEnv();
 
 const prisma = new PrismaClient();
 

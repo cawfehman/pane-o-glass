@@ -8,6 +8,8 @@ import https from 'https';
 import { Client } from 'ldapts';
 import dotenv from 'dotenv';
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+import { hydrateEncryptedEnv } from "@/lib/env-cipher";
+hydrateEncryptedEnv();
 import { runCitrixLoginAutoShunCycle } from '../../src/lib/netscaler-login-triage';
 import { getAdaptiveSearchWindow } from '../../src/lib/graylog-backlog-guardian';
 import { replicateShunToFleet } from '../../src/lib/universal-shun-sync';

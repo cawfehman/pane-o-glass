@@ -7,6 +7,8 @@ import { updateCreditInfoFromHeaders } from '../../src/lib/iplocate-credits';
 
 // Load environment variables for standalone script execution
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+import { hydrateEncryptedEnv } from "@/lib/env-cipher";
+hydrateEncryptedEnv();
 
 const prisma = new PrismaClient();
 
