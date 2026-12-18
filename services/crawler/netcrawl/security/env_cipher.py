@@ -92,9 +92,9 @@ def _cli() -> int:
     if len(sys.argv) < 2 or sys.argv[1] not in ("init-key", "encrypt", "decrypt"):
         print(
             "Usage:\n"
-            "  python3 env_cipher.py init-key [path]   # Generate chmod-600 master key\n"
-            "  python3 env_cipher.py encrypt           # Prompt securely & print enc:v1:...\n"
-            "  python3 env_cipher.py decrypt <token>   # Verify decryption\n"
+            "  python3 env_cipher.py init-key [path]      # Generate chmod-600 master key\n"
+            "  python3 env_cipher.py encrypt [VAR_NAME]   # Prompt twice (hidden) & print enc:v1:...\n"
+            "  python3 env_cipher.py decrypt <token>      # Verify decryption\n"
         )
         return 1
 
@@ -115,12 +115,22 @@ def _cli() -> int:
         return 0
 
     if cmd == "encrypt":
-        secret = getpass.getpass("Enter password/secret to encrypt (hidden): ")
+        var_name = sys.argv[2].strip() if len(sys.argv) > 2 else None
+        prompt_label = f"Enter value for {var_name} (hidden): " if var_name else "Enter value to encrypt (hidden): "
+        secret = getpass.getpass(prompt_label)
         if not secret:
             print("Aborted: empty input.")
             return 1
-        print("\nPaste this into /opt/linux-dash/.env:")
-        print(encrypt_secret(secret))
+        confirm = getpass.getpass("Confirm value (hidden): ")
+        if secret != confirm:
+            print("Aborted: entries did not match — nothing generated.")
+            return 1
+        token = encrypt_secret(secret)
+        print("\nVerified match. Paste this into /opt/linux-dash/.env:")
+        if var_name:
+            print(f'{var_name}="{token}"')
+        else:
+            print(token)
         return 0
 
     if cmd == "decrypt":
