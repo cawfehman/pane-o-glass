@@ -47,7 +47,7 @@ def load_credential_profiles(default_user, default_pass, default_secret, default
         if k.startswith("NETCRAWL_PROFILE_") and k.endswith("_USER"):
             p_name = k[len("NETCRAWL_PROFILE_"):-len("_USER")].upper()
             profiles[p_name] = {
-                "username": v.strip(),
+                "username": decrypt_if_encrypted(v).strip(),
                 "password": decrypt_if_encrypted(os.environ.get(f"NETCRAWL_PROFILE_{p_name}_PASS", "")),
                 "secret": decrypt_if_encrypted(os.environ.get(f"NETCRAWL_PROFILE_{p_name}_SECRET", "")),
                 "key_file": os.environ.get(f"NETCRAWL_PROFILE_{p_name}_KEY_FILE"),
@@ -78,7 +78,7 @@ def load_credential_profiles(default_user, default_pass, default_secret, default
         cooper_fb2_u = os.getenv("NETCRAWL_PROFILE_COOPER_LOCAL2_USER") or os.getenv("NETCRAWL_COOPER_LOCAL2_USER") or os.getenv("NETCRAWL_FALLBACK_USER_2")
         if cooper_fb2_u:
             profiles["COOPER_LOCAL2"] = {
-                "username": cooper_fb2_u.strip(),
+                "username": decrypt_if_encrypted(cooper_fb2_u).strip(),
                 "password": decrypt_if_encrypted(os.getenv("NETCRAWL_PROFILE_COOPER_LOCAL2_PASS") or os.getenv("NETCRAWL_COOPER_LOCAL2_PASS") or os.getenv("NETCRAWL_FALLBACK_PASS_2", "")),
                 "secret": decrypt_if_encrypted(os.getenv("NETCRAWL_PROFILE_COOPER_LOCAL2_SECRET") or os.getenv("NETCRAWL_COOPER_LOCAL2_SECRET") or os.getenv("NETCRAWL_FALLBACK_SECRET_2", "")),
                 "port": 22
@@ -97,7 +97,7 @@ def load_credential_profiles(default_user, default_pass, default_secret, default
     crmc_u = os.getenv("NETCRAWL_CRMC_USER")
     if crmc_u and "CRMC_TACACS" not in profiles:
         profiles["CRMC_TACACS"] = {
-            "username": crmc_u.strip(),
+            "username": decrypt_if_encrypted(crmc_u).strip(),
             "password": decrypt_if_encrypted(os.getenv("NETCRAWL_CRMC_PASS", "")),
             "secret": decrypt_if_encrypted(os.getenv("NETCRAWL_CRMC_SECRET", "")),
             "key_file": os.getenv("NETCRAWL_CRMC_KEY_FILE"),
@@ -106,7 +106,7 @@ def load_credential_profiles(default_user, default_pass, default_secret, default
     crmc_fb1_u = os.getenv("NETCRAWL_CRMC_FALLBACK_USER_1") or os.getenv("NETCRAWL_CRMC_LOCAL_USER")
     if crmc_fb1_u and "CRMC_LOCAL" not in profiles:
         profiles["CRMC_LOCAL"] = {
-            "username": crmc_fb1_u.strip(),
+            "username": decrypt_if_encrypted(crmc_fb1_u).strip(),
             "password": decrypt_if_encrypted(os.getenv("NETCRAWL_CRMC_FALLBACK_PASS_1") or os.getenv("NETCRAWL_CRMC_LOCAL_PASS", "")),
             "secret": decrypt_if_encrypted(os.getenv("NETCRAWL_CRMC_FALLBACK_SECRET_1") or os.getenv("NETCRAWL_CRMC_LOCAL_SECRET", "")),
             "port": 22
@@ -114,7 +114,7 @@ def load_credential_profiles(default_user, default_pass, default_secret, default
     crmc_fb2_u = os.getenv("NETCRAWL_CRMC_FALLBACK_USER_2") or os.getenv("NETCRAWL_CRMC_TERTIARY_USER")
     if crmc_fb2_u and "CRMC_TERTIARY" not in profiles:
         profiles["CRMC_TERTIARY"] = {
-            "username": crmc_fb2_u.strip(),
+            "username": decrypt_if_encrypted(crmc_fb2_u).strip(),
             "password": decrypt_if_encrypted(os.getenv("NETCRAWL_CRMC_FALLBACK_PASS_2") or os.getenv("NETCRAWL_CRMC_TERTIARY_PASS", "")),
             "secret": decrypt_if_encrypted(os.getenv("NETCRAWL_CRMC_FALLBACK_SECRET_2") or os.getenv("NETCRAWL_CRMC_TERTIARY_SECRET", "")),
             "port": 22
@@ -126,7 +126,9 @@ def cmd_crawl(args, cfg: dict):
     import getpass
 
     seeds = args.seeds.split(",") if args.seeds else cfg.get("crawler", {}).get("seed_devices", ["10.100.1.1"])
-    username = args.username or os.getenv("NETCRAWL_USER") or cfg.get("crawler", {}).get("credentials", {}).get("username", "admin")
+    raw_username = args.username or os.getenv("NETCRAWL_USER") or cfg.get("crawler", {}).get("credentials", {}).get("username", "admin")
+    username_was_encrypted = str(raw_username).strip().startswith("enc:v1:")
+    username = decrypt_if_encrypted(raw_username).strip()
     
     # Password resolution: CLI --ask-pass prompt > CLI --password > env NETCRAWL_PASS > config.yaml
     if getattr(args, "ask_pass", False):
@@ -148,7 +150,7 @@ def cmd_crawl(args, cfg: dict):
             if isinstance(parsed, list):
                 fallback_creds = [
                     {
-                        "username": str(f.get("username", "")).strip(),
+                        "username": decrypt_if_encrypted(str(f.get("username", ""))).strip(),
                         "password": decrypt_if_encrypted(str(f.get("password", ""))),
                         "secret": decrypt_if_encrypted(str(f.get("secret", ""))),
                         "key_file": f.get("key_file")
@@ -163,7 +165,7 @@ def cmd_crawl(args, cfg: dict):
         fb_single_u = os.getenv("NETCRAWL_FALLBACK_USER")
         if fb_single_u:
             fallback_creds.append({
-                "username": fb_single_u.strip(),
+                "username": decrypt_if_encrypted(fb_single_u).strip(),
                 "password": decrypt_if_encrypted(os.getenv("NETCRAWL_FALLBACK_PASS", "")),
                 "secret": decrypt_if_encrypted(os.getenv("NETCRAWL_FALLBACK_SECRET", ""))
             })
@@ -177,7 +179,7 @@ def cmd_crawl(args, cfg: dict):
             fb_p = decrypt_if_encrypted(os.getenv(f"NETCRAWL_FALLBACK_PASS_{idx}", ""))
             fb_s = decrypt_if_encrypted(os.getenv(f"NETCRAWL_FALLBACK_SECRET_{idx}", ""))
             fallback_creds.append({
-                "username": fb_u.strip(),
+                "username": decrypt_if_encrypted(fb_u).strip(),
                 "password": fb_p,
                 "secret": fb_s
             })
@@ -213,7 +215,7 @@ def cmd_crawl(args, cfg: dict):
     console.print(Panel.fit(
         f"[bold cyan]NetCrawl Network Discovery[/bold cyan]\n"
         f"Seeds: [yellow]{', '.join(seeds)}[/yellow]\n"
-        f"Auth User: [white]{username}[/white] | Key: [dim]{key_file or 'None'}[/dim] | Profiles: [cyan]{len(credential_profiles)} profile(s)[/cyan]\n"
+        f"Auth User: [white]{'[ENCRYPTED]' if username_was_encrypted else username}[/white] | Key: [dim]{key_file or 'None'}[/dim] | Profiles: [cyan]{len(credential_profiles)} profile(s)[/cyan]\n"
         f"Device Overrides: [cyan]{len(device_overrides)} mapped node(s)[/cyan]\n"
         f"Mode: [green]{'VIRTUAL MOCK LAB' if use_mock else 'LIVE SSH (Strict Read-Only)'}[/green] | Telnet Fallback: [{'yellow]ENABLED (Cleartext)' if allow_telnet else 'dim]Disabled'}[/]\n"
         f"Concurrency: [cyan]{workers} workers[/cyan]",
