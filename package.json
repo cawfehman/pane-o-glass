@@ -1,6 +1,6 @@
 {
   "name": "pane-o-glass",
-  "version": "7.7.64",
+  "version": "7.7.65",
   "private": true,
   "scripts": {
     "dev": "next dev",
