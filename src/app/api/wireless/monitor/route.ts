@@ -31,10 +31,40 @@ export async function GET(request: NextRequest) {
         const { searchParams } = new URL(request.url);
         const liveMac = searchParams.get("liveMac")?.trim();
 
-        // On-demand live SNMP RSSI/SNR/Status probe for a single wireless MAC
+        // On-demand live SNMP RSSI/SNR/Status probe + 30-day RF & roaming history for a single wireless MAC
         if (liveMac) {
-            const telemetry = await fetchWlcClientTelemetry(liveMac);
-            return NextResponse.json({ telemetry });
+            const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+            const [telemetry, historyRows] = await Promise.all([
+                fetchWlcClientTelemetry(liveMac),
+                prisma.crawlerIpSighting.findMany({
+                    where: {
+                        recordType: "WIRELESS",
+                        macAddress: { equals: liveMac, mode: "insensitive" },
+                        seenAt: { gte: thirtyDaysAgo }
+                    },
+                    orderBy: { seenAt: "desc" },
+                    take: 60,
+                    select: {
+                        seenAt: true,
+                        ipAddress: true,
+                        accessSwitch: true,
+                        accessPort: true,
+                        gatewaySwitch: true,
+                        rssi: true,
+                        snr: true
+                    }
+                }).catch(() => [])
+            ]);
+            const history = historyRows.map(h => ({
+                seenAt: h.seenAt.toISOString(),
+                ipAddress: h.ipAddress,
+                apName: h.accessSwitch || h.gatewaySwitch || "—",
+                ssid: cleanSsid(h.accessPort),
+                controller: h.gatewaySwitch || "WLC",
+                rssi: h.rssi ?? null,
+                snr: h.snr ?? null
+            }));
+            return NextResponse.json({ telemetry, history });
         }
 
         const windowParam = (searchParams.get("window") || "24h").toLowerCase(); // live | 24h | 7d | 30d
@@ -42,6 +72,7 @@ export async function GET(request: NextRequest) {
         const ssidFilter = searchParams.get("ssid")?.trim() || null;
         const siteFilter = searchParams.get("site")?.trim() || null;
         const apFilter = searchParams.get("ap")?.trim() || null;
+        const weakOnly = searchParams.get("weakOnly") === "1";
         const q = (searchParams.get("q") || "").trim().toLowerCase();
         const isExport = searchParams.get("export") === "1";
         const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1);
@@ -114,6 +145,8 @@ export async function GET(request: NextRequest) {
             lastSeen: Date;
             apsSeen: Set<string>;
             isActive: boolean;
+            rssi: number | null;
+            snr: number | null;
         }>();
 
         const activeClientsSet = new Set<string>();
@@ -230,12 +263,16 @@ export async function GET(request: NextRequest) {
                     vlan: r.vlanId || "WIFI",
                     lastSeen: new Date(r.seenAt),
                     apsSeen: new Set([apName]),
-                    isActive
+                    isActive,
+                    rssi: typeof r.rssi === "number" ? r.rssi : null,
+                    snr: typeof r.snr === "number" ? r.snr : null
                 });
             } else {
                 const cl = clientMap.get(mac)!;
                 cl.apsSeen.add(apName);
                 if (isActive) cl.isActive = true;
+                if (cl.rssi === null && typeof r.rssi === "number") cl.rssi = r.rssi;
+                if (cl.snr === null && typeof r.snr === "number") cl.snr = r.snr;
             }
         }
 
@@ -305,13 +342,18 @@ export async function GET(request: NextRequest) {
             vlan: cl.vlan,
             lastSeen: cl.lastSeen.toISOString(),
             roamCount: cl.apsSeen.size,
-            isActive: cl.isActive
+            isActive: cl.isActive,
+            rssi: cl.rssi,
+            snr: cl.snr
         }));
+
+        const weakSignalCount = clients.filter(c => c.rssi !== null && c.rssi < -72).length;
 
         if (controllerFilter) clients = clients.filter(c => c.controller === controllerFilter);
         if (ssidFilter) clients = clients.filter(c => c.ssid === ssidFilter);
         if (siteFilter) clients = clients.filter(c => c.site === siteFilter);
         if (apFilter) clients = clients.filter(c => c.apName === apFilter);
+        if (weakOnly) clients = clients.filter(c => c.rssi !== null && c.rssi < -72);
         if (q) {
             const cleanMac = q.replace(/[^a-f0-9]/g, "");
             clients = clients.filter(c =>
@@ -379,7 +421,8 @@ export async function GET(request: NextRequest) {
                 totalApsKnown: apMap.size,
                 ssidsCount: ssids.length,
                 controllersCount: controllers.length,
-                goneDarkApsCount: goneDarkAps.length
+                goneDarkApsCount: goneDarkAps.length,
+                weakSignalCount
             },
             vendorSummary,
             controllers,

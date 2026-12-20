@@ -103,6 +103,7 @@ export default function WirelessMonitorPage() {
     const [ssidFilter, setSsidFilter] = useState<string | null>(null);
     const [siteFilter, setSiteFilter] = useState<string | null>(null);
     const [apFilter, setApFilter] = useState<string | null>(null);
+    const [weakOnly, setWeakOnly] = useState(false);
     const [searchInput, setSearchInput] = useState("");
     const [searchQuery, setSearchQuery] = useState("");
 
@@ -112,10 +113,11 @@ export default function WirelessMonitorPage() {
     const [page, setPage] = useState(1);
     const [limit, setLimit] = useState(25);
 
-    // Live SNMP Signal Probe Modal
+    // Live SNMP Signal Probe + 30-Day History Modal
     const [liveProbeMac, setLiveProbeMac] = useState<string | null>(null);
     const [liveProbeLoading, setLiveProbeLoading] = useState(false);
     const [liveProbeResult, setLiveProbeResult] = useState<any>(null);
+    const [liveProbeHistory, setLiveProbeHistory] = useState<any[]>([]);
 
     useEffect(() => {
         const t = setTimeout(() => {
@@ -131,12 +133,13 @@ export default function WirelessMonitorPage() {
         if (ssidFilter) params.set("ssid", ssidFilter);
         if (siteFilter) params.set("site", siteFilter);
         if (apFilter) params.set("ap", apFilter);
+        if (weakOnly) params.set("weakOnly", "1");
         if (searchQuery) params.set("q", searchQuery);
         if (extra) {
             for (const [k, v] of Object.entries(extra)) params.set(k, v);
         }
         return params;
-    }, [windowParam, controllerFilter, ssidFilter, siteFilter, apFilter, searchQuery]);
+    }, [windowParam, controllerFilter, ssidFilter, siteFilter, apFilter, weakOnly, searchQuery]);
 
     const fetchTelemetry = useCallback(async () => {
         setLoading(true);
@@ -162,12 +165,15 @@ export default function WirelessMonitorPage() {
         setLiveProbeMac(mac);
         setLiveProbeLoading(true);
         setLiveProbeResult(null);
+        setLiveProbeHistory([]);
         try {
             const res = await fetch(`/api/wireless/monitor?liveMac=${encodeURIComponent(mac)}`);
             const json = await res.json();
             setLiveProbeResult(json.telemetry || { found: false });
+            setLiveProbeHistory(Array.isArray(json.history) ? json.history : []);
         } catch {
             setLiveProbeResult({ found: false });
+            setLiveProbeHistory([]);
         } finally {
             setLiveProbeLoading(false);
         }
@@ -182,6 +188,7 @@ export default function WirelessMonitorPage() {
         setSsidFilter(null);
         setSiteFilter(null);
         setApFilter(null);
+        setWeakOnly(false);
         setSearchInput("");
         setSearchQuery("");
         setPage(1);
@@ -197,7 +204,7 @@ export default function WirelessMonitorPage() {
         goneDarkApsCount: 0
     };
 
-    const hasFilters = Boolean(controllerFilter || ssidFilter || siteFilter || apFilter);
+    const hasFilters = Boolean(controllerFilter || ssidFilter || siteFilter || apFilter || weakOnly);
 
     const handleExportCsv = async () => {
         const stamp = new Date().toISOString().slice(0, 10);
@@ -555,6 +562,19 @@ export default function WirelessMonitorPage() {
                         >
                             Wireless Clients ({totalClients.toLocaleString()})
                         </button>
+                        <button
+                            type="button"
+                            onClick={() => { setWeakOnly(v => !v); setActiveTab("clients"); setPage(1); }}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+                                weakOnly
+                                    ? "bg-rose-600 text-white border border-rose-400"
+                                    : "bg-slate-900 text-rose-300 hover:text-white border border-rose-900/60"
+                            }`}
+                            title="Filter to clients with RSSI weaker than -72 dBm"
+                        >
+                            <Signal className="w-3.5 h-3.5" />
+                            <span>Weak Signal ({(data?.summary?.weakSignalCount || 0).toLocaleString()})</span>
+                        </button>
 
                         {hasFilters && (
                             <div className="flex items-center gap-1.5 flex-wrap ml-1">
@@ -759,18 +779,33 @@ export default function WirelessMonitorPage() {
                                             </td>
                                             <td className="py-2.5 px-3 text-slate-400">{formatTime(cl.lastSeen)}</td>
                                             <td className="py-2.5 px-4 text-right font-sans">
-                                                {cl.vendor === "Cisco AireOS" && cl.macAddress && cl.macAddress !== "—" ? (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => handleLiveProbe(cl.macAddress)}
-                                                        className="px-2 py-1 rounded-lg bg-sky-950/70 hover:bg-sky-900/80 text-sky-300 border border-sky-700/60 text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1"
-                                                    >
-                                                        <Signal className="w-3 h-3" />
-                                                        <span>Check RSSI</span>
-                                                    </button>
-                                                ) : (
-                                                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${vs.badge}`}>{vs.label}</span>
-                                                )}
+                                                <div className="inline-flex items-center justify-end gap-1.5">
+                                                    {typeof cl.rssi === "number" && (
+                                                        <span
+                                                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                                                                cl.rssi >= -65
+                                                                    ? "bg-emerald-950/70 text-emerald-300 border-emerald-700/60"
+                                                                    : cl.rssi >= -72
+                                                                    ? "bg-amber-950/70 text-amber-300 border-amber-700/60"
+                                                                    : "bg-rose-950/80 text-rose-300 border-rose-700/70"
+                                                            }`}
+                                                            title={typeof cl.snr === "number" ? `RSSI: ${cl.rssi} dBm | SNR: ${cl.snr} dB` : `RSSI: ${cl.rssi} dBm`}
+                                                        >
+                                                            {cl.rssi} dBm{typeof cl.snr === "number" ? ` / ${cl.snr}dB` : ""}
+                                                        </span>
+                                                    )}
+                                                    {cl.macAddress && cl.macAddress !== "—" && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleLiveProbe(cl.macAddress)}
+                                                            className="px-2 py-1 rounded-lg bg-sky-950/70 hover:bg-sky-900/80 text-sky-300 border border-sky-700/60 text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1"
+                                                            title="Live SNMP RSSI/SNR probe & 30-day RF history"
+                                                        >
+                                                            <Signal className="w-3 h-3" />
+                                                            <span>Live / 30d</span>
+                                                        </button>
+                                                    )}
+                                                </div>
                                             </td>
                                         </tr>
                                         );
@@ -785,12 +820,12 @@ export default function WirelessMonitorPage() {
             {/* Live SNMP RSSI / Signal Modal */}
             {liveProbeMac && (
                 <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-                    <div className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl p-5 space-y-4">
+                    <div className="w-full max-w-xl bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl p-5 space-y-4 max-h-[85vh] overflow-y-auto custom-scrollbar">
                         <div className="flex items-start justify-between gap-2">
                             <div>
                                 <h3 className="text-sm font-bold text-white flex items-center gap-2">
                                     <Signal className="w-4 h-4 text-sky-400" />
-                                    Live WLC SNMP Telemetry
+                                    Live Wireless Signal &amp; 30-Day History
                                 </h3>
                                 <p className="text-xs font-mono text-slate-400 mt-0.5">{liveProbeMac}</p>
                             </div>
@@ -802,31 +837,83 @@ export default function WirelessMonitorPage() {
                         {liveProbeLoading ? (
                             <div className="py-8 flex flex-col items-center gap-2 text-xs text-slate-400">
                                 <Loader2 className="w-6 h-6 animate-spin text-sky-400" />
-                                <span>Querying WLC via live SNMP...</span>
-                            </div>
-                        ) : liveProbeResult?.found ? (
-                            <div className="grid grid-cols-2 gap-2.5 text-xs font-mono">
-                                <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
-                                    <div className="text-[10px] text-slate-500">Status</div>
-                                    <div className="text-emerald-400 font-bold">{liveProbeResult.status || "Associated"}</div>
-                                </div>
-                                <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
-                                    <div className="text-[10px] text-slate-500">Signal (RSSI / SNR)</div>
-                                    <div className="text-sky-300 font-bold">
-                                        {liveProbeResult.rssi !== undefined ? `${liveProbeResult.rssi} dBm` : "—"}
-                                        {liveProbeResult.snr !== undefined ? ` / ${liveProbeResult.snr} dB` : ""}
-                                    </div>
-                                </div>
-                                <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 col-span-2">
-                                    <div className="text-[10px] text-slate-500">Associated AP &amp; Controller</div>
-                                    <div className="text-white font-bold">{liveProbeResult.apName || "—"}</div>
-                                    <div className="text-[11px] text-slate-400">{liveProbeResult.wlcName} • SSID: {liveProbeResult.ssid || "—"}</div>
-                                </div>
+                                <span>Querying WLC via live SNMP &amp; loading 30-day history...</span>
                             </div>
                         ) : (
-                            <div className="py-6 text-center text-xs text-slate-400">
-                                Client is not currently associated on Cisco 8540 WLCs (may have disconnected or roamed).
-                            </div>
+                            <>
+                                {liveProbeResult?.found ? (
+                                    <div className="grid grid-cols-2 gap-2.5 text-xs font-mono">
+                                        <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+                                            <div className="text-[10px] text-slate-500">Live Status</div>
+                                            <div className="text-emerald-400 font-bold">{liveProbeResult.status || "Associated"}</div>
+                                        </div>
+                                        <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+                                            <div className="text-[10px] text-slate-500">Live Signal (RSSI / SNR)</div>
+                                            <div className={`font-bold ${
+                                                typeof liveProbeResult.rssi === "number"
+                                                    ? liveProbeResult.rssi >= -65 ? "text-emerald-300" : liveProbeResult.rssi >= -72 ? "text-amber-300" : "text-rose-300"
+                                                    : "text-sky-300"
+                                            }`}>
+                                                {liveProbeResult.rssi !== undefined ? `${liveProbeResult.rssi} dBm` : "—"}
+                                                {liveProbeResult.snr !== undefined ? ` / ${liveProbeResult.snr} dB` : ""}
+                                            </div>
+                                        </div>
+                                        <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 col-span-2">
+                                            <div className="text-[10px] text-slate-500">Associated AP &amp; Controller</div>
+                                            <div className="text-white font-bold">{liveProbeResult.apName || "—"}</div>
+                                            <div className="text-[11px] text-slate-400">
+                                                {liveProbeResult.wlcName} • SSID: {liveProbeResult.ssid || "—"}
+                                                {liveProbeResult.latencyMs !== undefined ? ` • ${liveProbeResult.latencyMs}ms` : ""}
+                                            </div>
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-center text-xs text-slate-400">
+                                        Client is not currently associated on Cisco/Aruba WLCs via live SNMP (may be on Meraki, offline, or roamed).
+                                    </div>
+                                )}
+
+                                <div className="space-y-2 pt-1">
+                                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                                        <span>30-Day RF &amp; Roaming History</span>
+                                        <span className="font-mono text-slate-500">{liveProbeHistory.length} sighting(s)</span>
+                                    </div>
+                                    {liveProbeHistory.length === 0 ? (
+                                        <div className="text-xs text-slate-500 text-center py-4">No historical sightings recorded yet.</div>
+                                    ) : (
+                                        <div className="max-h-56 overflow-y-auto custom-scrollbar border border-slate-800 rounded-xl">
+                                            <table className="w-full text-left text-[11px] font-mono">
+                                                <thead className="bg-slate-950 text-[10px] text-slate-500 uppercase sticky top-0">
+                                                    <tr>
+                                                        <th className="py-1.5 px-2.5">Seen</th>
+                                                        <th className="py-1.5 px-2">AP</th>
+                                                        <th className="py-1.5 px-2">IP</th>
+                                                        <th className="py-1.5 px-2.5 text-right">RSSI / SNR</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-slate-800/70">
+                                                    {liveProbeHistory.map((h, i) => (
+                                                        <tr key={i} className="hover:bg-slate-800/40">
+                                                            <td className="py-1.5 px-2.5 text-slate-400 whitespace-nowrap">{formatTime(h.seenAt)}</td>
+                                                            <td className="py-1.5 px-2 text-slate-200 truncate max-w-[160px]" title={h.apName}>{h.apName}</td>
+                                                            <td className="py-1.5 px-2 text-slate-400">{h.ipAddress}</td>
+                                                            <td className="py-1.5 px-2.5 text-right whitespace-nowrap">
+                                                                {typeof h.rssi === "number" ? (
+                                                                    <span className={h.rssi >= -65 ? "text-emerald-300" : h.rssi >= -72 ? "text-amber-300" : "text-rose-300"}>
+                                                                        {h.rssi} dBm{typeof h.snr === "number" ? ` / ${h.snr}dB` : ""}
+                                                                    </span>
+                                                                ) : (
+                                                                    <span className="text-slate-600">—</span>
+                                                                )}
+                                                            </td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    )}
+                                </div>
+                            </>
                         )}
                     </div>
                 </div>

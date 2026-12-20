@@ -41,6 +41,30 @@ export function longToIp(val: number): string {
     ].join(".");
 }
 
+export function subnetMaskToBits(maskStr?: string | null): number | null {
+    if (!maskStr) return null;
+    const clean = String(maskStr).trim();
+    if (/^\/?\d{1,2}$/.test(clean)) {
+        const n = parseInt(clean.replace("/", ""), 10);
+        return n >= 0 && n <= 32 ? n : null;
+    }
+    const maskLong = ipToLong(clean);
+    if (maskLong === null) return null;
+    // Count leading 1 bits
+    let bits = 0;
+    let seenZero = false;
+    for (let i = 31; i >= 0; i--) {
+        const bit = (maskLong >>> i) & 1;
+        if (bit === 1) {
+            if (seenZero) return null; // non-contiguous mask
+            bits++;
+        } else {
+            seenZero = true;
+        }
+    }
+    return bits;
+}
+
 export function computeNetworkCidr(ipStr: string, cidrOrPrefix: string | number): { cidr: string; networkLong: number; maskBits: number } | null {
     const ipLong = ipToLong(ipStr);
     if (ipLong === null) return null;
@@ -54,6 +78,8 @@ export function computeNetworkCidr(ipStr: string, cidrOrPrefix: string | number)
             bits = parseInt(clean.split("/")[1], 10);
         } else if (/^\d+$/.test(clean)) {
             bits = parseInt(clean, 10);
+        } else {
+            bits = subnetMaskToBits(clean);
         }
     }
     if (bits === null || isNaN(bits) || bits < 8 || bits > 32) return null;
@@ -65,6 +91,115 @@ export function computeNetworkCidr(ipStr: string, cidrOrPrefix: string | number)
         networkLong,
         maskBits: bits
     };
+}
+
+/**
+ * Build a longest-prefix-match subnet catalog from a snapshot's reachable devices
+ * using both SVI/routed interfaces (preferred) and routing table prefixes (fallback for
+ * subnets whose SVI lives on a firewall or remote L3 boundary).
+ */
+export function buildSnapshotSubnetCatalog(devices: any[]): {
+    subnets: SubnetInfo[];
+    subnetByKey: Map<string, SubnetInfo>;
+} {
+    const subnets: SubnetInfo[] = [];
+    const subnetByKey = new Map<string, SubnetInfo>();
+    const seenSviCidrs = new Set<string>();
+    const seenRouteCidrs = new Set<string>();
+
+    // Pass 1: Real SVIs & routed interfaces (highest fidelity: includes VLAN ID + description)
+    for (const dev of devices) {
+        if (dev.status && dev.status !== "REACHABLE") continue;
+        const host = String(dev.hostname || dev.ipAddress || "").split(".")[0].trim();
+        const site = dev.site || dev.site_info?.site || null;
+        const idf = dev.idf || dev.site_info?.idf || null;
+        const intfs = parseJsonField<Record<string, any>>(dev.interfaces, {});
+
+        for (const [intfName, intf] of Object.entries<any>(intfs)) {
+            if (!intf || !intf.ip_address) continue;
+            const ipAddr = String(intf.ip_address).trim();
+            if (!ipAddr || ipAddr === "unassigned") continue;
+
+            const cidrVal = intf.cidr || intf.subnet_mask || intf.mask || null;
+            const net = cidrVal ? computeNetworkCidr(ipAddr, cidrVal) : null;
+            if (net && net.maskBits >= 8 && net.maskBits <= 30) {
+                const sInfo: SubnetInfo = {
+                    cidr: net.cidr,
+                    networkLong: net.networkLong,
+                    maskBits: net.maskBits,
+                    gatewayIp: ipAddr,
+                    gatewaySwitch: host,
+                    gatewayInterface: intfName,
+                    vlanId: extractVlanId(intfName),
+                    description: intf.description || null,
+                    site,
+                    idf
+                };
+                if (!seenSviCidrs.has(net.cidr)) {
+                    seenSviCidrs.add(net.cidr);
+                    subnets.push(sInfo);
+                }
+                subnetByKey.set(`${host.toLowerCase()}:${intfName.toLowerCase()}`, sInfo);
+            }
+        }
+    }
+
+    // Pass 2: Routing table entries (for subnets like wireless/DMZ VLANs whose SVI is on a firewall or core)
+    for (const dev of devices) {
+        if (dev.status && dev.status !== "REACHABLE") continue;
+        const host = String(dev.hostname || dev.ipAddress || "").split(".")[0].trim();
+        const site = dev.site || dev.site_info?.site || null;
+        const idf = dev.idf || dev.site_info?.idf || null;
+        const routes = parseJsonField<any[]>(dev.routes, []);
+
+        for (const rt of routes) {
+            const rawPrefix = String(rt?.prefix || rt?.network || rt?.destination || "").trim();
+            if (!rawPrefix || !rawPrefix.includes("/")) continue;
+            const [netIp, bitsStr] = rawPrefix.split("/");
+            const bits = parseInt(bitsStr, 10);
+            // Ignore default routes (< /12 summaries) and /31-/32 host routes
+            if (isNaN(bits) || bits < 16 || bits > 30) continue;
+            const net = computeNetworkCidr(netIp, bits);
+            if (!net || seenSviCidrs.has(net.cidr) || seenRouteCidrs.has(net.cidr)) continue;
+            seenRouteCidrs.add(net.cidr);
+
+            const outIntf = String(rt?.interface || rt?.exit_interface || "").trim();
+            subnets.push({
+                cidr: net.cidr,
+                networkLong: net.networkLong,
+                maskBits: net.maskBits,
+                gatewayIp: String(rt?.next_hop || "").trim() || netIp,
+                gatewaySwitch: host,
+                gatewayInterface: outIntf || "Route",
+                vlanId: extractVlanId(outIntf),
+                description: rt?.protocol ? `Learned via ${rt.protocol} route` : null,
+                site,
+                idf
+            });
+        }
+    }
+
+    // Sort longest prefix first, preferring SVIs (seenSviCidrs) on ties
+    subnets.sort((a, b) => {
+        if (b.maskBits !== a.maskBits) return b.maskBits - a.maskBits;
+        const aSvi = seenSviCidrs.has(a.cidr) ? 1 : 0;
+        const bSvi = seenSviCidrs.has(b.cidr) ? 1 : 0;
+        return bSvi - aSvi;
+    });
+
+    return { subnets, subnetByKey };
+}
+
+export function findLongestPrefixSubnet(ipStr: string, subnets: SubnetInfo[]): SubnetInfo | null {
+    const ipLong = ipToLong(ipStr);
+    if (ipLong === null) return null;
+    for (const s of subnets) {
+        const mask = s.maskBits === 0 ? 0 : (~0 << (32 - s.maskBits)) >>> 0;
+        if (((ipLong & mask) >>> 0) === s.networkLong) {
+            return s;
+        }
+    }
+    return null;
 }
 
 export function extractVlanId(intfName?: string | null): string | null {
@@ -94,10 +229,9 @@ export async function syncSnapshotIpSightings(
 ): Promise<number> {
     if (!devices || devices.length === 0) return 0;
 
-    // 1. Build Subnet catalog from all device interfaces (SVIs & routed interfaces)
+    // 1. Build Subnet catalog from all device interfaces (SVIs & routed interfaces) + routes
     //    AND build MAC -> Physical Access Port lookup from mac_table (excluding trunks & switch uplinks)
-    const subnets: SubnetInfo[] = [];
-    const subnetByKey = new Map<string, SubnetInfo>(); // key = `${switch}:${intf.toLowerCase()}`
+    const { subnets, subnetByKey } = buildSnapshotSubnetCatalog(devices);
     const macAccessPortMap = new Map<string, { switchHost: string; port: string; vlan: string | null; site: string | null; idf: string | null; score: number }>();
 
     for (const dev of devices) {
@@ -112,32 +246,6 @@ export async function syncSnapshotIpSightings(
         for (const c of cdpNeighbors) {
             if (c?.local_interface && !c?.is_ap) {
                 uplinkPorts.add(String(c.local_interface).toLowerCase());
-            }
-        }
-
-        // Catalog subnets from interfaces with IP + CIDR
-        for (const [intfName, intf] of Object.entries<any>(intfs)) {
-            if (!intf || !intf.ip_address) continue;
-            const ipAddr = String(intf.ip_address).trim();
-            if (!ipAddr || ipAddr === "unassigned") continue;
-
-            const cidrVal = intf.cidr || (intf.subnet_mask ? null : null);
-            const net = cidrVal ? computeNetworkCidr(ipAddr, cidrVal) : null;
-            if (net && net.maskBits <= 30) {
-                const sInfo: SubnetInfo = {
-                    cidr: net.cidr,
-                    networkLong: net.networkLong,
-                    maskBits: net.maskBits,
-                    gatewayIp: ipAddr,
-                    gatewaySwitch: host,
-                    gatewayInterface: intfName,
-                    vlanId: extractVlanId(intfName),
-                    description: intf.description || null,
-                    site,
-                    idf
-                };
-                subnets.push(sInfo);
-                subnetByKey.set(`${host.toLowerCase()}:${intfName.toLowerCase()}`, sInfo);
             }
         }
 
@@ -179,23 +287,12 @@ export async function syncSnapshotIpSightings(
         }
     }
 
-    // Sort subnets by longest prefix match first
-    subnets.sort((a, b) => b.maskBits - a.maskBits);
-
     const findBestSubnet = (ipStr: string, gwSwitch?: string, gwIntf?: string): SubnetInfo | null => {
         if (gwSwitch && gwIntf) {
             const direct = subnetByKey.get(`${gwSwitch.toLowerCase()}:${gwIntf.toLowerCase()}`);
             if (direct) return direct;
         }
-        const ipLong = ipToLong(ipStr);
-        if (ipLong === null) return null;
-        for (const s of subnets) {
-            const mask = s.maskBits === 0 ? 0 : (~0 << (32 - s.maskBits)) >>> 0;
-            if (((ipLong & mask) >>> 0) === s.networkLong) {
-                return s;
-            }
-        }
-        return null;
+        return findLongestPrefixSubnet(ipStr, subnets);
     };
 
     // 2. Build deduplicated sighting rows for this snapshot

@@ -534,6 +534,8 @@ model CrawlerIpSighting {
   accessPort       String?
   site             String?
   idf              String?
+  rssi             Int?          // Wireless RSSI in dBm (e.g. -62)
+  snr              Int?          // Wireless SNR in dB (e.g. 31)
 
   @@index([ipAddress, seenAt])
   @@index([macAddress, seenAt])

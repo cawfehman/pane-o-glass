@@ -15,6 +15,7 @@ import { execFile } from "child_process";
 import { promisify } from "util";
 import axios from "axios";
 import { prisma } from "@/lib/prisma";
+import { buildSnapshotSubnetCatalog, findLongestPrefixSubnet } from "@/lib/crawler/ipam-sync";
 
 const execFileAsync = promisify(execFile);
 
@@ -93,13 +94,17 @@ async function pollController(ctrl: WlcTarget, community: string) {
     const OID_CL_AP_MAC = ".1.3.6.1.4.1.14179.2.1.4.1.4";
     const OID_CL_SSID = ".1.3.6.1.4.1.14179.2.1.4.1.7";
     const OID_CL_INTF = ".1.3.6.1.4.1.14179.2.1.4.1.27";
+    const OID_CL_RSSI = ".1.3.6.1.4.1.14179.2.1.6.1.1"; // bsnMobileStationRssi (dBm)
+    const OID_CL_SNR = ".1.3.6.1.4.1.14179.2.1.6.1.26"; // bsnMobileStationSnr (dB)
 
-    const [apRows, ipRows, apMacRows, ssidRows, intfRows] = await Promise.all([
+    const [apRows, ipRows, apMacRows, ssidRows, intfRows, rssiRows, snrRows] = await Promise.all([
         snmpWalkOid(ctrl.ip, community, OID_AP_NAME),
         snmpWalkOid(ctrl.ip, community, OID_CL_IP),
         snmpWalkOid(ctrl.ip, community, OID_CL_AP_MAC),
         snmpWalkOid(ctrl.ip, community, OID_CL_SSID),
-        snmpWalkOid(ctrl.ip, community, OID_CL_INTF)
+        snmpWalkOid(ctrl.ip, community, OID_CL_INTF),
+        snmpWalkOid(ctrl.ip, community, OID_CL_RSSI),
+        snmpWalkOid(ctrl.ip, community, OID_CL_SNR)
     ]);
 
     const apNameByMac = new Map<string, string>();
@@ -127,6 +132,20 @@ async function pollController(ctrl: WlcTarget, community: string) {
         if (mac && r.value) clIntf.set(mac, r.value.trim());
     }
 
+    const clRssi = new Map<string, number>();
+    for (const r of rssiRows) {
+        const mac = oidSuffixToMac(r.oid, OID_CL_RSSI);
+        const val = parseInt(r.value.trim(), 10);
+        if (mac && !isNaN(val) && val <= -10 && val >= -120) clRssi.set(mac, val);
+    }
+
+    const clSnr = new Map<string, number>();
+    for (const r of snrRows) {
+        const mac = oidSuffixToMac(r.oid, OID_CL_SNR);
+        const val = parseInt(r.value.trim(), 10);
+        if (mac && !isNaN(val) && val >= 0 && val <= 100) clSnr.set(mac, val);
+    }
+
     const clients: Array<{
         ip: string;
         mac: string;
@@ -136,6 +155,8 @@ async function pollController(ctrl: WlcTarget, community: string) {
         wlcIntf: string | null;
         site: string | null;
         idf: string | null;
+        rssi: number | null;
+        snr: number | null;
     }> = [];
 
     const ipv4Re = /^(\d{1,3}\.){3}\d{1,3}$/;
@@ -148,8 +169,10 @@ async function pollController(ctrl: WlcTarget, community: string) {
         const apName = (apMac ? apNameByMac.get(apMac) : null) || null;
         const ssid = clSsid.get(mac) || null;
         const wlcIntf = clIntf.get(mac) || null;
+        const rssi = clRssi.get(mac) ?? null;
+        const snr = clSnr.get(mac) ?? null;
         const { site, idf } = deriveSiteAndIdfFromAp(apName);
-        clients.push({ ip, mac, wlcName: ctrl.name, apName, ssid, wlcIntf, site, idf });
+        clients.push({ ip, mac, wlcName: ctrl.name, apName, ssid, wlcIntf, site, idf, rssi, snr });
     }
 
     return { apCount: apNameByMac.size, clients };
@@ -170,13 +193,15 @@ async function pollArubaController(ctrl: WlcTarget, community: string) {
     const OID_USER_BSSID = ".1.3.6.1.4.1.14823.2.2.1.4.1.2.1.11";
     const OID_USER_VLAN = ".1.3.6.1.4.1.14823.2.2.1.4.1.2.1.17";
     const OID_BSSID_ESSID = ".1.3.6.1.4.1.14823.2.2.1.5.2.1.7.1.2";
+    const OID_STA_RSSI = ".1.3.6.1.4.1.14823.2.2.1.5.2.2.1.1.14"; // wlanStaRSSI (SNR dB or dBm)
 
-    const [apRows, roleRows, bssidRows, vlanRows, essidRows] = await Promise.all([
+    const [apRows, roleRows, bssidRows, vlanRows, essidRows, staRssiRows] = await Promise.all([
         snmpWalkOid(ctrl.ip, community, OID_USER_AP),
         snmpWalkOid(ctrl.ip, community, OID_USER_ROLE),
         snmpWalkOid(ctrl.ip, community, OID_USER_BSSID),
         snmpWalkOid(ctrl.ip, community, OID_USER_VLAN),
-        snmpWalkOid(ctrl.ip, community, OID_BSSID_ESSID)
+        snmpWalkOid(ctrl.ip, community, OID_BSSID_ESSID),
+        snmpWalkOid(ctrl.ip, community, OID_STA_RSSI)
     ]);
 
     const extractIndex = (oid: string, prefix: string): string | null => {
@@ -220,6 +245,19 @@ async function pollArubaController(ctrl: WlcTarget, community: string) {
         if (idx && !isNaN(vlanNum) && vlanNum > 0) vlanByIdx.set(idx, `VLAN ${vlanNum}`);
     }
 
+    const rfByMac = new Map<string, { rssi: number | null; snr: number | null }>();
+    for (const r of staRssiRows) {
+        const mac = oidSuffixToMac(r.oid, OID_STA_RSSI);
+        const val = parseInt(r.value.trim(), 10);
+        if (!mac || isNaN(val) || val === 0) continue;
+        if (val <= -10 && val >= -120) {
+            rfByMac.set(mac, { rssi: val, snr: Math.max(0, val + 95) });
+        } else if (val > 0 && val <= 95) {
+            // Aruba AOS reports positive SNR above noise floor (~-95 dBm)
+            rfByMac.set(mac, { rssi: Math.min(-10, -95 + val), snr: val });
+        }
+    }
+
     const clients: Array<{
         ip: string;
         mac: string;
@@ -229,6 +267,8 @@ async function pollArubaController(ctrl: WlcTarget, community: string) {
         wlcIntf: string | null;
         site: string | null;
         idf: string | null;
+        rssi: number | null;
+        snr: number | null;
     }> = [];
 
     const seenAps = new Set<string>();
@@ -247,6 +287,7 @@ async function pollArubaController(ctrl: WlcTarget, community: string) {
         const essid = (bssid ? essidByBssid.get(bssid) : null) || roleByIdx.get(idx) || null;
         const vlan = vlanByIdx.get(idx) || null;
         const derived = deriveSiteAndIdfFromAp(apName);
+        const rf = rfByMac.get(parsed.mac);
         clients.push({
             ip: parsed.ip,
             mac: parsed.mac,
@@ -255,7 +296,9 @@ async function pollArubaController(ctrl: WlcTarget, community: string) {
             ssid: essid,
             wlcIntf: vlan,
             site: "CRM",
-            idf: derived.idf || "WIFI"
+            idf: derived.idf || "WIFI",
+            rssi: rf?.rssi ?? null,
+            snr: rf?.snr ?? null
         });
     }
 
@@ -272,6 +315,8 @@ async function pollMerakiWireless(apiKey: string) {
         wlcIntf: string | null;
         site: string | null;
         idf: string | null;
+        rssi: number | null;
+        snr: number | null;
     }> = [];
 
     if (!apiKey) return { apCount: 0, clients };
@@ -333,7 +378,9 @@ async function pollMerakiWireless(apiKey: string) {
                         ssid,
                         wlcIntf: vlan,
                         site,
-                        idf: derived.idf || "WIFI"
+                        idf: derived.idf || "WIFI",
+                        rssi: null,
+                        snr: null
                     });
                 }
             }
@@ -384,11 +431,23 @@ async function run() {
             process.exit(0);
         }
 
-        const [ciscoResults, arubaResults, merakiResult] = await Promise.all([
+        const [ciscoResults, arubaResults, merakiResult, snapDevices] = await Promise.all([
             Promise.all(controllers.map(c => pollController(c, community))),
             Promise.all(arubaControllers.map(c => pollArubaController(c, arubaComm))),
-            pollMerakiWireless(merakiApiKey)
+            pollMerakiWireless(merakiApiKey),
+            prisma.crawlDevice.findMany({
+                where: { snapshotId: latestSnap.id, status: "REACHABLE" },
+                select: {
+                    hostname: true,
+                    ipAddress: true,
+                    site: true,
+                    idf: true,
+                    interfaces: true,
+                    routes: true
+                }
+            })
         ]);
+        const { subnets: realSubnets } = buildSnapshotSubnetCatalog(snapDevices);
         const allClients = [
             ...ciscoResults.flatMap(r => r.clients),
             ...arubaResults.flatMap(r => r.clients),
@@ -402,23 +461,27 @@ async function run() {
         const now = new Date();
         const startOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 
-        // Load today's existing WIRELESS sightings so we only insert new devices or AP roams
+        // Load today's existing WIRELESS sightings so we only insert new devices, AP roams, or >=10 dB RF shifts
         const todayExisting = await prisma.crawlerIpSighting.findMany({
             where: {
                 recordType: "WIRELESS",
                 seenAt: { gte: startOfToday }
             },
-            select: { id: true, ipAddress: true, macAddress: true, accessSwitch: true, accessPort: true }
+            orderBy: { seenAt: "desc" },
+            select: { id: true, ipAddress: true, macAddress: true, accessSwitch: true, accessPort: true, subnetCidr: true, rssi: true }
         });
 
-        const existingMap = new Map<string, string>();
+        const existingMap = new Map<string, { id: string; subnetCidr: string | null; rssi: number | null }>();
         for (const row of todayExisting) {
             const key = `${row.ipAddress}|${row.macAddress || ""}|${row.accessSwitch || ""}|${row.accessPort || ""}`;
-            existingMap.set(key, row.id);
+            if (!existingMap.has(key)) {
+                existingMap.set(key, { id: row.id, subnetCidr: row.subnetCidr, rssi: row.rssi });
+            }
         }
 
         const toInsert: any[] = [];
         const toTouchIds: string[] = [];
+        const subnetFixGroups = new Map<string, string[]>(); // newCidr -> ids[]
         const batchSeen = new Set<string>();
 
         for (const cl of allClients) {
@@ -428,9 +491,22 @@ async function run() {
             if (batchSeen.has(key)) continue;
             batchSeen.add(key);
 
-            const existingId = existingMap.get(key);
-            if (existingId) {
-                toTouchIds.push(existingId);
+            const matchedSubnet = findLongestPrefixSubnet(cl.ip, realSubnets);
+            const resolvedCidr = matchedSubnet?.cidr || `${cl.ip.split(".").slice(0, 3).join(".")}.0/24`;
+
+            const existing = existingMap.get(key);
+            const significantRfShift =
+                existing &&
+                cl.rssi !== null &&
+                (existing.rssi === null || Math.abs(cl.rssi - existing.rssi) >= 10);
+
+            if (existing && !significantRfShift) {
+                toTouchIds.push(existing.id);
+                if (existing.subnetCidr !== resolvedCidr) {
+                    const arr = subnetFixGroups.get(resolvedCidr) || [];
+                    arr.push(existing.id);
+                    subnetFixGroups.set(resolvedCidr, arr);
+                }
             } else {
                 toInsert.push({
                     snapshotId: latestSnap.id,
@@ -439,15 +515,17 @@ async function run() {
                     ipAddress: cl.ip,
                     macAddress: cl.mac,
                     recordType: "WIRELESS",
-                    subnetCidr: `${cl.ip.split(".").slice(0, 3).join(".")}.0/24`,
-                    vlanId: cl.wlcIntf || "WIFI",
-                    vlanDescription: cl.ssid ? `Wireless SSID: ${cl.ssid}` : "Wireless Client",
+                    subnetCidr: resolvedCidr,
+                    vlanId: matchedSubnet?.vlanId || cl.wlcIntf || "WIFI",
+                    vlanDescription: cl.ssid ? `Wireless SSID: ${cl.ssid}` : (matchedSubnet?.description || "Wireless Client"),
                     gatewaySwitch: cl.wlcName,
-                    gatewayInterface: cl.wlcIntf || "Wireless",
+                    gatewayInterface: cl.wlcIntf || matchedSubnet?.gatewayInterface || "Wireless",
                     accessSwitch,
                     accessPort,
-                    site: cl.site || "KEL",
-                    idf: cl.idf || "WIFI"
+                    site: cl.site || matchedSubnet?.site || "KEL",
+                    idf: cl.idf || "WIFI",
+                    rssi: cl.rssi,
+                    snr: cl.snr
                 });
             }
         }
@@ -462,6 +540,16 @@ async function run() {
                 where: { id: { in: toTouchIds.slice(i, i + BATCH) } },
                 data: { seenAt: now }
             });
+        }
+
+        // Upgrade any stale fake /24 rows from earlier today to their true SVI/route CIDR
+        for (const [cidr, ids] of subnetFixGroups.entries()) {
+            for (let i = 0; i < ids.length; i += BATCH) {
+                await prisma.crawlerIpSighting.updateMany({
+                    where: { id: { in: ids.slice(i, i + BATCH) } },
+                    data: { subnetCidr: cidr }
+                });
+            }
         }
 
         // Prune wireless sightings older than 30 days

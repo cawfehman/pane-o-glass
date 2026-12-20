@@ -223,15 +223,18 @@ export async function fetchWlcClientTelemetry(mac: string): Promise<WlcClientTel
                 if (parsedSsid && typeof parsedSsid.val === 'string' && parsedSsid.val.length > 0) {
                     const ssid = parsedSsid.val;
 
-                    // Parallel query for remaining client fields:
-                    // .2 = IP, .4 = AP MAC, .15 = Status, .23 = Policy Type, .27 = Interface, .31 = RSSI
-                    const [ipRes, apMacRes, statusRes, policyRes, intfRes, rssiRes] = await Promise.all([
+        // Parallel query for remaining client fields:
+                    // bsnMobileStationTable (.2.1.4.1): .2 = IP, .4 = AP MAC, .15 = Status, .23 = Policy Type, .27 = Interface
+                    // bsnMobileStationStatsTable (.2.1.6.1): .1 = RSSI (dBm), .26 = SNR (dB)
+                    const statsOid = [1, 3, 6, 1, 4, 1, 14179, 2, 1, 6, 1];
+                    const [ipRes, apMacRes, statusRes, policyRes, intfRes, rssiRes, snrRes] = await Promise.all([
                         snmpGet(ctrl.ip, community, [...baseOid, 2, ...macBytes], 1000),
                         snmpGet(ctrl.ip, community, [...baseOid, 4, ...macBytes], 1000),
                         snmpGet(ctrl.ip, community, [...baseOid, 15, ...macBytes], 1000),
                         snmpGet(ctrl.ip, community, [...baseOid, 23, ...macBytes], 1000),
                         snmpGet(ctrl.ip, community, [...baseOid, 27, ...macBytes], 1000),
-                        snmpGet(ctrl.ip, community, [...baseOid, 31, ...macBytes], 1000),
+                        snmpGet(ctrl.ip, community, [...statsOid, 1, ...macBytes], 1000),
+                        snmpGet(ctrl.ip, community, [...statsOid, 26, ...macBytes], 1000),
                     ]);
 
                     const ipVal = ipRes ? parseVarBindValue(ipRes.buffer)?.val : undefined;
@@ -240,6 +243,7 @@ export async function fetchWlcClientTelemetry(mac: string): Promise<WlcClientTel
                     const policyVal = policyRes ? parseVarBindValue(policyRes.buffer)?.val : undefined;
                     const intfVal = intfRes ? parseVarBindValue(intfRes.buffer)?.val : undefined;
                     const rssiVal = rssiRes ? parseVarBindValue(rssiRes.buffer)?.val : undefined;
+                    const snrVal = snrRes ? parseVarBindValue(snrRes.buffer)?.val : undefined;
 
                     let apName: string | undefined = undefined;
                     let apLocation: string | undefined = undefined;
@@ -278,7 +282,8 @@ export async function fetchWlcClientTelemetry(mac: string): Promise<WlcClientTel
                         policyType: typeof policyVal === 'string' ? policyVal : undefined,
                         interface: typeof intfVal === 'string' ? intfVal : undefined,
                         ipAddress: typeof ipVal === 'string' && ipVal !== '0.0.0.0' ? ipVal : undefined,
-                        rssi: typeof rssiVal === 'number' && rssiVal !== 0 ? rssiVal : undefined,
+                        rssi: typeof rssiVal === 'number' && rssiVal <= -10 && rssiVal >= -120 ? rssiVal : undefined,
+                        snr: typeof snrVal === 'number' && snrVal >= 0 && snrVal <= 100 ? snrVal : undefined,
                         excluded: rawStatusNum === 8,
                         exclusionReason: rawStatusNum === 8 ? 'WLC 802.11 Blacklist/Exclusion Threshold Triggered' : undefined,
                         latencyMs: ssidRes.rtt
@@ -287,6 +292,48 @@ export async function fetchWlcClientTelemetry(mac: string): Promise<WlcClientTel
             }
         } catch {
             // Try next controller
+        }
+    }
+
+    // Fallback: Live SNMP query against CRMC Aruba controllers (WLSX-WLAN-MIB wlanStaTable)
+    const arubaIps = clean(process.env.ARUBA_WLC_IP || '').split(',').map(s => s.trim()).filter(Boolean);
+    const arubaComm = clean(process.env.ARUBA_SNMP_COMMUNITY || '') || community;
+    const arubaStaBase = [1, 3, 6, 1, 4, 1, 14823, 2, 2, 1, 5, 2, 2, 1, 1];
+    for (let i = 0; i < arubaIps.length; i++) {
+        const ip = arubaIps[i];
+        const ctrlName = arubaIps.length > 1 ? `CRMC-ARUBA-WLC-${i + 1}` : 'CRMC-ARUBA-WLC';
+        try {
+            // .14 = wlanStaRSSI (SNR dB or dBm), .12 = wlanStaAccessPointESSID, .15 = wlanStaChannel
+            const rssiRes = await snmpGet(ip, arubaComm, [...arubaStaBase, 14, ...macBytes], 1200);
+            if (rssiRes) {
+                const parsedRssi = parseVarBindValue(rssiRes.buffer);
+                if (parsedRssi && typeof parsedRssi.val === 'number' && parsedRssi.val !== 0) {
+                    const [ssidRes, apRes] = await Promise.all([
+                        snmpGet(ip, arubaComm, [...arubaStaBase, 12, ...macBytes], 1000),
+                        snmpGet(ip, arubaComm, [...arubaStaBase, 6, ...macBytes], 1000),
+                    ]);
+                    const rawVal = parsedRssi.val;
+                    const rssi = rawVal <= -10 && rawVal >= -120 ? rawVal : (rawVal > 0 && rawVal <= 95 ? Math.min(-10, -95 + rawVal) : undefined);
+                    const snr = rawVal > 0 && rawVal <= 95 ? rawVal : (rssi !== undefined ? Math.max(0, rssi + 95) : undefined);
+                    const ssidVal = ssidRes ? parseVarBindValue(ssidRes.buffer)?.val : undefined;
+                    const apVal = apRes ? parseVarBindValue(apRes.buffer)?.val : undefined;
+
+                    return {
+                        found: true,
+                        wlcName: ctrlName,
+                        wlcIp: ip,
+                        mac,
+                        status: 'Associated (Aruba)',
+                        apName: typeof apVal === 'string' && apVal ? apVal : undefined,
+                        ssid: typeof ssidVal === 'string' && ssidVal ? ssidVal : undefined,
+                        rssi,
+                        snr,
+                        latencyMs: rssiRes.rtt
+                    };
+                }
+            }
+        } catch {
+            // Try next Aruba controller
         }
     }
 
