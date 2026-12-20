@@ -85,20 +85,63 @@ export function decryptEnvValue(value: string | undefined | null, keyFileOverrid
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf-8");
 }
 
+function decryptNestedJsonStrings(node: any): { value: any; count: number } {
+    if (typeof node === "string") {
+        if (node.trim().startsWith(PREFIX)) {
+            return { value: decryptEnvValue(node), count: 1 };
+        }
+        return { value: node, count: 0 };
+    }
+    if (Array.isArray(node)) {
+        let count = 0;
+        const arr = node.map((item) => {
+            const res = decryptNestedJsonStrings(item);
+            count += res.count;
+            return res.value;
+        });
+        return { value: arr, count };
+    }
+    if (node && typeof node === "object") {
+        let count = 0;
+        const obj: Record<string, any> = {};
+        for (const [k, v] of Object.entries(node)) {
+            const res = decryptNestedJsonStrings(v);
+            count += res.count;
+            obj[k] = res.value;
+        }
+        return { value: obj, count };
+    }
+    return { value: node, count: 0 };
+}
+
 /**
- * Scans process.env and transparently decrypts any value prefixed with `enc:v1:` in memory.
+ * Scans process.env and transparently decrypts any value prefixed with `enc:v1:` in memory,
+ * including `enc:v1:` fields nested inside JSON env vars (e.g. FIREWALL_CONFIG, S2S_FIREWALL_CONFIG).
  * Also assembles `process.env.DATABASE_URL` from DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD
  * when `DATABASE_URL` is not explicitly set. Plaintext values are left untouched.
  */
 export function hydrateEncryptedEnv(): number {
     let decryptedCount = 0;
     for (const [key, val] of Object.entries(process.env)) {
-        if (typeof val === "string" && val.trim().startsWith(PREFIX)) {
+        if (typeof val !== "string") continue;
+        const trimmed = val.trim();
+        if (trimmed.startsWith(PREFIX)) {
             try {
-                process.env[key] = decryptEnvValue(val);
+                process.env[key] = decryptEnvValue(trimmed);
                 decryptedCount++;
             } catch (err: any) {
                 console.error(`[env-cipher] Failed to decrypt process.env.${key}: ${err.message}`);
+            }
+        } else if ((trimmed.startsWith("[") || trimmed.startsWith("{")) && trimmed.includes(PREFIX)) {
+            try {
+                const parsed = JSON.parse(trimmed);
+                const res = decryptNestedJsonStrings(parsed);
+                if (res.count > 0) {
+                    process.env[key] = JSON.stringify(res.value);
+                    decryptedCount += res.count;
+                }
+            } catch (err: any) {
+                console.error(`[env-cipher] Failed to decrypt nested JSON secrets in process.env.${key}: ${err.message}`);
             }
         }
     }

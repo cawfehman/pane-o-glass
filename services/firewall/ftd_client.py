@@ -96,6 +96,10 @@ def get_firewalls_config() -> List[Dict[str, Any]]:
             parsed = json.loads(raw)
             if isinstance(parsed, list):
                 for fw in parsed:
+                    if isinstance(fw, dict):
+                        for fk, fv in list(fw.items()):
+                            if isinstance(fv, str) and fv.strip().startswith("enc:v1:"):
+                                fw[fk] = _try_decrypt_env(fv)
                     fid = str(fw.get("id") or fw.get("ip") or "").lower()
                     if fid and fid not in seen_ids:
                         seen_ids.add(fid)
