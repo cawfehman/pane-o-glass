@@ -43,6 +43,9 @@ export async function GET(request: NextRequest) {
         const siteFilter = searchParams.get("site")?.trim() || null;
         const apFilter = searchParams.get("ap")?.trim() || null;
         const q = (searchParams.get("q") || "").trim().toLowerCase();
+        const isExport = searchParams.get("export") === "1";
+        const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1);
+        const limit = Math.min(500, Math.max(10, parseInt(searchParams.get("limit") || "25", 10) || 25));
 
         const now = Date.now();
         const sevenDaysAgo = new Date(now - 7 * 24 * 60 * 60 * 1000);
@@ -246,14 +249,18 @@ export async function GET(request: NextRequest) {
         }));
 
         const busiestAps = [...apsAll]
-            .filter(a => (!controllerFilter || a.controller === controllerFilter) && (!siteFilter || a.site === siteFilter))
+            .filter(a =>
+                (!controllerFilter || a.controller === controllerFilter) &&
+                (!siteFilter || a.site === siteFilter) &&
+                (!ssidFilter || a.ssids.includes(ssidFilter))
+            )
             .sort((a, b) => b.activeClients - a.activeClients || b.recent7dClients - a.recent7dClients)
-            .slice(0, 100);
+            .slice(0, 250);
 
         const goneDarkAps = apsAll
             .filter(a => a.isGoneDark && (!controllerFilter || a.controller === controllerFilter) && (!siteFilter || a.site === siteFilter))
             .sort((a, b) => b.recent7dClients - a.recent7dClients)
-            .slice(0, 100);
+            .slice(0, 250);
 
         let clients = Array.from(clientMap.values()).map(cl => ({
             ipAddress: cl.ipAddress,
@@ -287,6 +294,10 @@ export async function GET(request: NextRequest) {
             );
         }
 
+        const totalClients = clients.length;
+        const startIdx = (page - 1) * limit;
+        const responseClients = isExport ? clients : clients.slice(startIdx, startIdx + limit);
+
         return NextResponse.json({
             needsSchemaPush: false,
             syncJob: syncJob ? {
@@ -308,7 +319,10 @@ export async function GET(request: NextRequest) {
             sites,
             busiestAps,
             goneDarkAps,
-            clients: clients.slice(0, 1500)
+            totalClients,
+            page,
+            limit,
+            clients: responseClients
         });
     } catch (err: any) {
         console.error("[WIRELESS-MONITOR] Error:", err);

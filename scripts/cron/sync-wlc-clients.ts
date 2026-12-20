@@ -295,10 +295,17 @@ async function pollMerakiWireless(apiKey: string) {
             );
 
             for (const net of wirelessNets) {
-                const clRes = await axios.get(
-                    `https://api.meraki.com/api/v1/networks/${net.id}/clients?timespan=2400&perPage=1000`,
-                    { headers, timeout: 20000 }
-                ).catch(() => null);
+                // Respect Meraki API 10 req/s rate limit with brief pacing + 429 retry
+                await new Promise(r => setTimeout(r, 150));
+                const url = `https://api.meraki.com/api/v1/networks/${net.id}/clients?timespan=2400&perPage=1000`;
+                let clRes = await axios.get(url, { headers, timeout: 20000 }).catch(async (err: any) => {
+                    if (err?.response?.status === 429) {
+                        const retrySec = Math.min(5, Number(err.response.headers?.["retry-after"]) || 2);
+                        await new Promise(r => setTimeout(r, retrySec * 1000));
+                        return axios.get(url, { headers, timeout: 20000 }).catch(() => null);
+                    }
+                    return null;
+                });
                 const rawClients = Array.isArray(clRes?.data) ? clRes.data : [];
 
                 for (const cl of rawClients) {

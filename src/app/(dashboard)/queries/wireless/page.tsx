@@ -74,17 +74,24 @@ export default function WirelessMonitorPage() {
         return () => clearTimeout(t);
     }, [searchInput]);
 
+    const buildFilterParams = useCallback((extra?: Record<string, string>) => {
+        const params = new URLSearchParams({ window: windowParam });
+        if (controllerFilter) params.set("controller", controllerFilter);
+        if (ssidFilter) params.set("ssid", ssidFilter);
+        if (siteFilter) params.set("site", siteFilter);
+        if (apFilter) params.set("ap", apFilter);
+        if (searchQuery) params.set("q", searchQuery);
+        if (extra) {
+            for (const [k, v] of Object.entries(extra)) params.set(k, v);
+        }
+        return params;
+    }, [windowParam, controllerFilter, ssidFilter, siteFilter, apFilter, searchQuery]);
+
     const fetchTelemetry = useCallback(async () => {
         setLoading(true);
         setError(null);
         try {
-            const params = new URLSearchParams({ window: windowParam });
-            if (controllerFilter) params.set("controller", controllerFilter);
-            if (ssidFilter) params.set("ssid", ssidFilter);
-            if (siteFilter) params.set("site", siteFilter);
-            if (apFilter) params.set("ap", apFilter);
-            if (searchQuery) params.set("q", searchQuery);
-
+            const params = buildFilterParams({ page: String(page), limit: String(limit) });
             const res = await fetch(`/api/wireless/monitor?${params.toString()}`);
             const json = await res.json();
             if (!res.ok) throw new Error(json.error || "Failed to load wireless telemetry");
@@ -94,7 +101,7 @@ export default function WirelessMonitorPage() {
         } finally {
             setLoading(false);
         }
-    }, [windowParam, controllerFilter, ssidFilter, siteFilter, apFilter, searchQuery]);
+    }, [buildFilterParams, page, limit]);
 
     useEffect(() => {
         fetchTelemetry();
@@ -116,10 +123,18 @@ export default function WirelessMonitorPage() {
     };
 
     const clients = data?.clients || [];
-    const paginatedClients = useMemo(() => {
-        const start = (page - 1) * limit;
-        return clients.slice(start, start + limit);
-    }, [clients, page, limit]);
+    const totalClients: number = data?.totalClients ?? clients.length;
+    const paginatedClients = clients;
+
+    const clearAllFilters = () => {
+        setControllerFilter(null);
+        setSsidFilter(null);
+        setSiteFilter(null);
+        setApFilter(null);
+        setSearchInput("");
+        setSearchQuery("");
+        setPage(1);
+    };
 
     const summary = data?.summary || {
         activeClients: 0,
@@ -133,16 +148,30 @@ export default function WirelessMonitorPage() {
 
     const hasFilters = Boolean(controllerFilter || ssidFilter || siteFilter || apFilter);
 
-    const handleExportCsv = () => {
+    const handleExportCsv = async () => {
         const stamp = new Date().toISOString().slice(0, 10);
         if (activeTab === "clients") {
-            downloadCsv(
-                `wireless_clients_${stamp}.csv`,
-                ["IP Address", "MAC Address", "AP Name", "SSID", "Controller", "Vendor", "Site", "Floor/IDF", "VLAN", "APs Roamed", "Last Seen"],
-                clients.map((c: any) => [
-                    c.ipAddress, c.macAddress, c.apName, c.ssid, c.controller, c.vendor, c.site, c.idf, c.vlan, c.roamCount, c.lastSeen
-                ])
-            );
+            try {
+                const params = buildFilterParams({ export: "1" });
+                const res = await fetch(`/api/wireless/monitor?${params.toString()}`);
+                const json = await res.json();
+                const exportRows = Array.isArray(json?.clients) ? json.clients : clients;
+                downloadCsv(
+                    `wireless_clients_${stamp}.csv`,
+                    ["IP Address", "MAC Address", "AP Name", "SSID", "Controller", "Vendor", "Site", "Floor/IDF", "VLAN", "APs Roamed", "Last Seen"],
+                    exportRows.map((c: any) => [
+                        c.ipAddress, c.macAddress, c.apName, c.ssid, c.controller, c.vendor, c.site, c.idf, c.vlan, c.roamCount, c.lastSeen
+                    ])
+                );
+            } catch {
+                downloadCsv(
+                    `wireless_clients_${stamp}.csv`,
+                    ["IP Address", "MAC Address", "AP Name", "SSID", "Controller", "Vendor", "Site", "Floor/IDF", "VLAN", "APs Roamed", "Last Seen"],
+                    clients.map((c: any) => [
+                        c.ipAddress, c.macAddress, c.apName, c.ssid, c.controller, c.vendor, c.site, c.idf, c.vlan, c.roamCount, c.lastSeen
+                    ])
+                );
+            }
         } else {
             const list = activeTab === "dark" ? (data?.goneDarkAps || []) : (data?.busiestAps || []);
             downloadCsv(
@@ -309,7 +338,14 @@ export default function WirelessMonitorPage() {
                                     <button
                                         key={c.name}
                                         type="button"
-                                        onClick={() => setControllerFilter(isSel ? null : c.name)}
+                                        onClick={() => {
+                                            setControllerFilter(isSel ? null : c.name);
+                                            setSiteFilter(null);
+                                            setSsidFilter(null);
+                                            setApFilter(null);
+                                            if (activeTab === "dark") setActiveTab("aps");
+                                            setPage(1);
+                                        }}
                                         className={`w-full text-left p-2.5 rounded-xl border transition cursor-pointer flex items-center justify-between gap-2 ${
                                             isSel ? "bg-blue-950/60 border-blue-500" : "bg-slate-950/70 border-slate-800 hover:border-slate-700"
                                         }`}
@@ -374,7 +410,7 @@ export default function WirelessMonitorPage() {
                                     <button
                                         key={st.site}
                                         type="button"
-                                        onClick={() => { setSiteFilter(isSel ? null : st.site); setPage(1); }}
+                                        onClick={() => { setSiteFilter(isSel ? null : st.site); setApFilter(null); setPage(1); }}
                                         className={`w-full text-left p-2 rounded-xl border transition cursor-pointer ${
                                             isSel ? "bg-cyan-950/60 border-cyan-500" : "bg-slate-950/70 border-slate-800 hover:border-slate-700"
                                         }`}
@@ -423,7 +459,7 @@ export default function WirelessMonitorPage() {
                                 activeTab === "clients" ? "bg-blue-600 text-white" : "bg-slate-900 text-slate-400 hover:text-white border border-slate-800"
                             }`}
                         >
-                            Wireless Clients ({clients.length})
+                            Wireless Clients ({totalClients.toLocaleString()})
                         </button>
 
                         {hasFilters && (
@@ -431,27 +467,34 @@ export default function WirelessMonitorPage() {
                                 {controllerFilter && (
                                     <span className="px-2 py-0.5 rounded-full bg-blue-950 text-blue-300 border border-blue-700 text-[11px] font-mono flex items-center gap-1">
                                         {controllerFilter}
-                                        <button type="button" onClick={() => setControllerFilter(null)} className="cursor-pointer"><X className="w-3 h-3" /></button>
+                                        <button type="button" onClick={() => { setControllerFilter(null); setPage(1); }} className="cursor-pointer"><X className="w-3 h-3" /></button>
                                     </span>
                                 )}
                                 {ssidFilter && (
                                     <span className="px-2 py-0.5 rounded-full bg-purple-950 text-purple-300 border border-purple-700 text-[11px] font-mono flex items-center gap-1">
                                         SSID: {ssidFilter}
-                                        <button type="button" onClick={() => setSsidFilter(null)} className="cursor-pointer"><X className="w-3 h-3" /></button>
+                                        <button type="button" onClick={() => { setSsidFilter(null); setPage(1); }} className="cursor-pointer"><X className="w-3 h-3" /></button>
                                     </span>
                                 )}
                                 {siteFilter && (
                                     <span className="px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-700 text-[11px] font-mono flex items-center gap-1">
                                         Site: {siteFilter}
-                                        <button type="button" onClick={() => setSiteFilter(null)} className="cursor-pointer"><X className="w-3 h-3" /></button>
+                                        <button type="button" onClick={() => { setSiteFilter(null); setPage(1); }} className="cursor-pointer"><X className="w-3 h-3" /></button>
                                     </span>
                                 )}
                                 {apFilter && (
                                     <span className="px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-700 text-[11px] font-mono flex items-center gap-1">
                                         AP: {apFilter}
-                                        <button type="button" onClick={() => setApFilter(null)} className="cursor-pointer"><X className="w-3 h-3" /></button>
+                                        <button type="button" onClick={() => { setApFilter(null); setPage(1); }} className="cursor-pointer"><X className="w-3 h-3" /></button>
                                     </span>
                                 )}
+                                <button
+                                    type="button"
+                                    onClick={clearAllFilters}
+                                    className="px-2 py-0.5 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] font-semibold cursor-pointer"
+                                >
+                                    Clear All
+                                </button>
                             </div>
                         )}
                     </div>
@@ -494,6 +537,20 @@ export default function WirelessMonitorPage() {
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800/70 font-mono">
+                                {(activeTab === "dark" ? (data?.goneDarkAps || []) : (data?.busiestAps || [])).length === 0 && (
+                                    <tr>
+                                        <td colSpan={7} className="py-10 text-center text-slate-400 font-sans text-xs">
+                                            {activeTab === "dark"
+                                                ? "No gone-dark APs detected for the current filters."
+                                                : "No access points match the active filters."}
+                                            {hasFilters && (
+                                                <button type="button" onClick={clearAllFilters} className="ml-2 text-sky-400 hover:underline font-semibold cursor-pointer">
+                                                    Clear Filters
+                                                </button>
+                                            )}
+                                        </td>
+                                    </tr>
+                                )}
                                 {(activeTab === "dark" ? (data?.goneDarkAps || []) : (data?.busiestAps || [])).map((ap: any) => (
                                     <tr
                                         key={ap.apName}
@@ -526,10 +583,10 @@ export default function WirelessMonitorPage() {
                     </div>
                 ) : (
                     <>
-                        {clients.length > 0 && (
+                        {totalClients > 0 && (
                             <div className="px-4 py-2 bg-slate-950/60 border-b border-slate-800">
                                 <PaginationControls
-                                    totalRecords={clients.length}
+                                    totalRecords={totalClients}
                                     page={page}
                                     limit={limit}
                                     limitOptions={[25, 50, 100]}
@@ -553,6 +610,18 @@ export default function WirelessMonitorPage() {
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/70 font-mono">
+                                    {paginatedClients.length === 0 && (
+                                        <tr>
+                                            <td colSpan={7} className="py-10 text-center text-slate-400 font-sans text-xs">
+                                                No wireless clients match the active filters.
+                                                {(hasFilters || searchQuery) && (
+                                                    <button type="button" onClick={clearAllFilters} className="ml-2 text-sky-400 hover:underline font-semibold cursor-pointer">
+                                                        Clear Filters
+                                                    </button>
+                                                )}
+                                            </td>
+                                        </tr>
+                                    )}
                                     {paginatedClients.map((cl: any) => (
                                         <tr key={`${cl.macAddress}-${cl.ipAddress}`} className="hover:bg-slate-800/40 transition">
                                             <td className="py-2.5 px-4">
