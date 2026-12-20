@@ -312,33 +312,11 @@ export default function DeviceInspectorDrawer({
         setOverrideError(null);
     }, [device?.hostname]);
 
-    if (!device) return null;
-
-    const stackInfo = detectSwitchStack(device);
-
-    const rawInterfaces = device.interfaces || {};
-    const interfaces: any[] = Array.isArray(rawInterfaces)
-        ? rawInterfaces
-        : Object.entries(rawInterfaces).map(([name, val]: [string, any]) => ({
-            name,
-            ...(typeof val === "object" ? val : {})
-        }));
-
-    const displayedInterfaces = (stackInfo.isStack && stackMemberFilter !== "ALL")
-        ? interfaces.filter((i: any) => {
-            const m = (i.name || "").match(/^[A-Za-z]+(\d+)\/\d+\/\d+/);
-            return m && m[1] === stackMemberFilter;
-        })
-        : interfaces;
-
-    const rawRoutes = device.routes || [];
-    const routes: any[] = Array.isArray(rawRoutes) ? rawRoutes : Object.values(rawRoutes);
-
-    const rawVlans = device.vlans || [];
-    const vlans: any[] = Array.isArray(rawVlans) ? rawVlans : Object.values(rawVlans);
-
-    const rawCdp = device.cdpNeighbors || device.cdp_neighbors || [];
-    const cdpNeighbors: any[] = Array.isArray(rawCdp) ? rawCdp : Object.values(rawCdp);
+    const rawCdp = device?.cdpNeighbors || device?.cdp_neighbors || [];
+    const cdpNeighbors: any[] = useMemo(
+        () => (Array.isArray(rawCdp) ? rawCdp : (rawCdp && typeof rawCdp === "object" ? Object.values(rawCdp) : [])),
+        [rawCdp]
+    );
 
     const classifiedCdpNeighbors = useMemo(() => {
         return cdpNeighbors.map((n: any) => ({
@@ -372,6 +350,31 @@ export default function DeviceInspectorDrawer({
             return true;
         });
     }, [classifiedCdpNeighbors, cdpTypeFilter, cdpSearchQuery]);
+
+    if (!device) return null;
+
+    const stackInfo = detectSwitchStack(device);
+
+    const rawInterfaces = device.interfaces || {};
+    const interfaces: any[] = Array.isArray(rawInterfaces)
+        ? rawInterfaces
+        : Object.entries(rawInterfaces).map(([name, val]: [string, any]) => ({
+            name,
+            ...(typeof val === "object" ? val : {})
+        }));
+
+    const displayedInterfaces = (stackInfo.isStack && stackMemberFilter !== "ALL")
+        ? interfaces.filter((i: any) => {
+            const m = (i.name || "").match(/^[A-Za-z]+(\d+)\/\d+\/\d+/);
+            return m && m[1] === stackMemberFilter;
+        })
+        : interfaces;
+
+    const rawRoutes = device.routes || [];
+    const routes: any[] = Array.isArray(rawRoutes) ? rawRoutes : Object.values(rawRoutes);
+
+    const rawVlans = device.vlans || [];
+    const vlans: any[] = Array.isArray(rawVlans) ? rawVlans : Object.values(rawVlans);
 
     const isUnverified = device.status === "UNVERIFIED";
     const isReachable = device.status ? device.status === "REACHABLE" : device.reachable !== false;

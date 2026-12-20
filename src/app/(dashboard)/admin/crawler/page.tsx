@@ -296,7 +296,13 @@ export default function AdminCrawlerPage() {
     };
 
     const handleSelectDeviceByHostname = (hostname: string) => {
-        const found = devices.find(d => d.hostname === hostname);
+        const target = (hostname || "").trim().toLowerCase();
+        const targetCanon = target.split(".")[0].split("(")[0].trim();
+        const found = devices.find(d => {
+            const h = (d.hostname || "").trim().toLowerCase();
+            const c = h.split(".")[0].split("(")[0].trim();
+            return h === target || c === targetCanon;
+        });
         if (found) {
             setSelectedDevice(found);
         }

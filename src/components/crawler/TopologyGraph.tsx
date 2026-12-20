@@ -3654,21 +3654,21 @@ export default function TopologyGraph({
                         : "relative w-full flex-1 h-full min-h-[660px] bg-slate-900/40 rounded-2xl border border-slate-800 shadow-xl"
             }`}
         >
-            {/* Top Control Bar Overlay */}
-            <div className="absolute top-4 left-4 z-20 flex flex-wrap items-center gap-2 bg-slate-900/90 backdrop-blur-md px-3 py-2 rounded-xl border border-slate-800 shadow-2xl max-w-[calc(100%-2rem)]">
-                {/* Site & Floor Manager Sidebar Toggle */}
+            {/* Top Control Bar (Docked — never overlaps canvas floating bars) */}
+            <div className="relative z-30 shrink-0 flex flex-wrap items-center gap-2 bg-slate-950/95 backdrop-blur-md px-3 py-2 border-b border-slate-800 shadow-lg">
+                {/* Canvas Switch/Site Visibility Picker Toggle */}
                 <button
                     type="button"
                     onClick={() => setIsSiteManagerOpen(prev => !prev)}
                     className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-sm ${
                         isSiteManagerOpen
                             ? "bg-blue-600 text-white shadow-sm ring-1 ring-blue-400"
-                            : "bg-slate-950 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800"
+                            : "bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800"
                     }`}
-                    title="Open Site & Floor Manager Sidebar (Tree hierarchy, checkboxes, floor selection)"
+                    title="Open Canvas Picker (Toggle individual sites, floors, or switches on the map)"
                 >
                     {isSiteManagerOpen ? <PanelLeftClose className="w-3.5 h-3.5" /> : <PanelLeft className="w-3.5 h-3.5 text-blue-400" />}
-                    <span>Site Manager</span>
+                    <span>Canvas Picker</span>
                     {deselectedSwitches.size > 0 && (
                         <span className="bg-amber-500/20 text-amber-300 text-[10px] font-mono px-1.5 py-0.2 rounded-full border border-amber-500/40">
                             {unifiedDevices.length - deselectedSwitches.size}/{unifiedDevices.length}
@@ -4852,7 +4852,7 @@ export default function TopologyGraph({
             {/* Interactive SVG Canvas */}
             <div
                 ref={svgContainerRef}
-                className="relative w-full h-full cursor-grab active:cursor-grabbing touch-none select-none"
+                className="relative flex-1 min-h-0 w-full cursor-grab active:cursor-grabbing touch-none select-none"
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
