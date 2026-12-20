@@ -138,13 +138,22 @@ def parse_version(output: str) -> Dict[str, Any]:
     if nexus_match:
         info["platform"] = f"cisco {nexus_match.group(1).strip()}"
     else:
-        model_match = re.search(
-            r"(?:cisco|Model number|System Serial Number:)\s*[:\s]?\s*(WS-C[0-9a-zA-Z-]+|C[0-9a-zA-Z-]+|ISR[0-9a-zA-Z-]+|ASR[0-9a-zA-Z-]+|CSR[0-9a-zA-Z-]+|[0-9]{4})",
+        # 1. Prefer explicit "Model Number : <PID>" line from show version
+        explicit_model = re.search(
+            r"Model\s+[Nn]umber\s*:\s*([A-Za-z0-9][A-Za-z0-9\-/]+)",
             output,
-            re.IGNORECASE,
         )
-        if model_match:
-            info["platform"] = model_match.group(1).strip()
+        if explicit_model:
+            info["platform"] = explicit_model.group(1).strip()
+        else:
+            # 2. Match hardware line (require digit after C/ISR/ASR/CSR/VG so words like "Cisco cryptographic" never match)
+            model_match = re.search(
+                r"\bcisco\s+(WS-C\d[0-9a-zA-Z-]+|C\d[0-9a-zA-Z-]+|ISR\d[0-9a-zA-Z-]+|ASR\d[0-9a-zA-Z-]+|CSR\d[0-9a-zA-Z-]+|VG\d[0-9a-zA-Z-]+|ASA\d[0-9a-zA-Z-]+|FPR\d[0-9a-zA-Z-]+|Catalyst\s+[0-9a-zA-Z-]+|[0-9]{4}[A-Za-z0-9\-]*)\b",
+                output,
+                re.IGNORECASE,
+            )
+            if model_match:
+                info["platform"] = model_match.group(1).strip()
 
     # Serial Number
     serial_match = re.search(
