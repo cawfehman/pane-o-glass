@@ -23,12 +23,14 @@ import {
     Copy,
     Check,
     X,
-    Building2
+    Building2,
+    BarChart3
 } from "lucide-react";
 
 import TopologyGraph from "@/components/crawler/TopologyGraph";
 import TopologyHierarchySidebar from "@/components/crawler/TopologyHierarchySidebar";
 import SiteInventoryManager from "@/components/crawler/SiteInventoryManager";
+import NetworkOverviewReport from "@/components/crawler/NetworkOverviewReport";
 import { SiteModal } from "@/components/sites/SiteModal";
 import DeviceInspectorDrawer from "@/components/crawler/DeviceInspectorDrawer";
 import SiteInspectorDrawer from "@/components/crawler/SiteInspectorDrawer";
@@ -82,7 +84,7 @@ export default function AdminCrawlerPage() {
     const [lastCrawlNotification, setLastCrawlNotification] = useState<{ snapshotId: string; snapshotNumber?: number } | null>(null);
 
     // Active sub-view tab
-    const [activeTab, setActiveTab] = useState<"inventory" | "topology" | "tracer" | "failures">("inventory");
+    const [activeTab, setActiveTab] = useState<"overview" | "inventory" | "topology" | "tracer" | "failures">("inventory");
     const [topologyDeselectedSwitches, setTopologyDeselectedSwitches] = useState<Set<string>>(new Set());
 
     // Drawer selection
@@ -693,6 +695,18 @@ export default function AdminCrawlerPage() {
             <div className="flex items-center justify-between border-b border-slate-800 shrink-0">
                 <div className="flex items-center gap-2">
                     <button
+                        onClick={() => setActiveTab("overview")}
+                        className={`flex items-center gap-2 px-4 py-2.5 text-xs font-semibold border-b-2 transition -mb-[1px] ${
+                            activeTab === "overview"
+                                ? "text-emerald-400 border-emerald-500 bg-slate-900/40 rounded-t-lg"
+                                : "text-slate-400 border-transparent hover:text-slate-200"
+                        }`}
+                    >
+                        <BarChart3 className="w-4 h-4" />
+                        Overview &amp; Reports
+                    </button>
+
+                    <button
                         onClick={() => setActiveTab("inventory")}
                         className={`flex items-center gap-2 px-4 py-2.5 text-xs font-semibold border-b-2 transition -mb-[1px] ${
                             activeTab === "inventory"
@@ -754,6 +768,16 @@ export default function AdminCrawlerPage() {
 
             {/* Tab Contents */}
             <div className="flex-1 min-h-0 flex flex-col">
+                {activeTab === "overview" && (
+                    <div className="flex-1 h-full min-h-0 flex flex-col">
+                        <NetworkOverviewReport
+                            devices={devices}
+                            siteDirectory={currentSnapshotData?.siteDirectory}
+                            onSelectDevice={(d) => setSelectedDevice(d)}
+                        />
+                    </div>
+                )}
+
                 {activeTab === "inventory" && (
                     <SiteInventoryManager
                         devices={devices}
