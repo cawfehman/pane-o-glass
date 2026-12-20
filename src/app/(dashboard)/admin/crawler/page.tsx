@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 
 import TopologyGraph from "@/components/crawler/TopologyGraph";
-import SiteManagerSidebar from "@/components/crawler/SiteManagerSidebar";
+import TopologyHierarchySidebar from "@/components/crawler/TopologyHierarchySidebar";
 import SiteInventoryManager from "@/components/crawler/SiteInventoryManager";
 import { SiteModal } from "@/components/sites/SiteModal";
 import DeviceInspectorDrawer from "@/components/crawler/DeviceInspectorDrawer";
@@ -83,6 +83,7 @@ export default function AdminCrawlerPage() {
 
     // Active sub-view tab
     const [activeTab, setActiveTab] = useState<"inventory" | "topology" | "tracer" | "failures">("inventory");
+    const [topologyDeselectedSwitches, setTopologyDeselectedSwitches] = useState<Set<string>>(new Set());
 
     // Drawer selection
     const [selectedDevice, setSelectedDevice] = useState<any | null>(null);
@@ -795,15 +796,19 @@ export default function AdminCrawlerPage() {
 
                 {activeTab === "topology" && (
                     <div className="flex-1 min-h-0 flex flex-row gap-4 lg:gap-5 overflow-hidden relative">
-                        <SiteManagerSidebar
+                        <TopologyHierarchySidebar
                             isOpen={isSiteSidebarOpen}
                             onToggle={() => setIsSiteSidebarOpen(!isSiteSidebarOpen)}
+                            devices={devices}
+                            siteDirectory={currentSnapshotData?.siteDirectory}
+                            folders={existingFolders}
+                            deselectedSwitches={topologyDeselectedSwitches}
+                            onDeselectedSwitchesChange={setTopologyDeselectedSwitches}
                             onLocateSite={(siteCode) => {
                                 setLocateSiteCode(siteCode);
                                 setHighlightedSiteCode(siteCode);
                             }}
-                            onInspectSite={(siteCode) => setInspectedSiteCode(siteCode)}
-                            onSitesChanged={handleSitesChanged}
+                            onSelectDevice={(d) => setSelectedDevice(d)}
                             highlightedSiteCode={highlightedSiteCode}
                         />
 
@@ -827,6 +832,9 @@ export default function AdminCrawlerPage() {
                                 locateSiteCode={locateSiteCode}
                                 snapshotId={selectedSnapshotId}
                                 onEditSite={handleOpenEditSite}
+                                deselectedSwitches={topologyDeselectedSwitches}
+                                onDeselectedSwitchesChange={setTopologyDeselectedSwitches}
+                                hideInternalCanvasPicker={true}
                                 className="relative w-full flex-1 h-full min-h-0 border-0 rounded-none bg-transparent"
                             />
                         </div>

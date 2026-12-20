@@ -89,6 +89,9 @@ interface TopologyGraphProps {
     snapshotId?: string;
     onEditSite?: (siteCode: string) => void;
     onInspectSite?: (siteCode: string) => void;
+    deselectedSwitches?: Set<string>;
+    onDeselectedSwitchesChange?: (next: Set<string>) => void;
+    hideInternalCanvasPicker?: boolean;
     className?: string;
 }
 
@@ -517,6 +520,9 @@ export default function TopologyGraph({
     snapshotId,
     onEditSite,
     onInspectSite,
+    deselectedSwitches: controlledDeselectedSwitches,
+    onDeselectedSwitchesChange,
+    hideInternalCanvasPicker = false,
     className
 }: TopologyGraphProps) {
     const [zoom, setZoom] = useState(1);
@@ -526,7 +532,16 @@ export default function TopologyGraph({
     const [layoutMode, setLayoutMode] = useState<"container" | "flow">("container");
     const [stackingMode, setStackingMode] = useState<"building" | "horizontal">("building");
     const [isSiteManagerOpen, setIsSiteManagerOpen] = useState(false);
-    const [deselectedSwitches, setDeselectedSwitches] = useState<Set<string>>(new Set());
+    const [internalDeselectedSwitches, setInternalDeselectedSwitches] = useState<Set<string>>(new Set());
+    const deselectedSwitches = controlledDeselectedSwitches ?? internalDeselectedSwitches;
+    const setDeselectedSwitches = (updater: Set<string> | ((prev: Set<string>) => Set<string>)) => {
+        const next = typeof updater === "function" ? updater(deselectedSwitches) : updater;
+        if (onDeselectedSwitchesChange) {
+            onDeselectedSwitchesChange(next);
+        } else {
+            setInternalDeselectedSwitches(next);
+        }
+    };
     const [managerSearch, setManagerSearch] = useState("");
     const [collapsedManagerNodes, setCollapsedManagerNodes] = useState<Set<string>>(new Set());
     const [hoveredLink, setHoveredLink] = useState<any | null>(null);
@@ -1321,7 +1336,9 @@ export default function TopologyGraph({
         setActiveDrillHub(null);
         setBlankCanvasSearch("");
         deselectAllSwitches();
-        setIsSiteManagerOpen(true);
+        if (!hideInternalCanvasPicker) {
+            setIsSiteManagerOpen(true);
+        }
     };
     const handleAddDeviceToCanvas = (canonicalHost: string) => {
         setDeselectedSwitches(prev => {
@@ -3571,8 +3588,13 @@ export default function TopologyGraph({
 
         try {
             const data = JSON.parse(rawData);
-            if (data.type === "site" && data.siteCode) {
+            if (data.type === "switch" && data.hostname) {
+                // Reveal dropped switch on canvas
+                handleAddDeviceToCanvas(data.hostname);
+            } else if (data.type === "site" && data.siteCode) {
                 const code = data.siteCode.toUpperCase();
+                // Ensure dropped site is visible on canvas (supports Blank Canvas drag-to-map)
+                handleAddSiteToCanvas(code);
                 const sb = siteBoxes.find(b => b.siteCode.toUpperCase() === code);
                 const currentOff = siteOffsets[code] || siteOffsets[data.siteCode] || { dx: 0, dy: 0 };
                 const baseX = sb ? (sb.x - currentOff.dx) : 0;
@@ -3605,6 +3627,19 @@ export default function TopologyGraph({
                 }
 
                 if (memberCodes.length === 0) return;
+
+                // Reveal all sites in dropped folder on canvas
+                setDeselectedSwitches(prev => {
+                    const next = new Set(prev);
+                    const memberSet = new Set(memberCodes);
+                    for (const d of unifiedDevices) {
+                        const sc = parseDeviceSiteAndIdf(d.hostname, d.site, d.idf).site.toUpperCase();
+                        if (memberSet.has(sc)) {
+                            next.delete(d.canonicalHostname || d.hostname);
+                        }
+                    }
+                    return next;
+                });
 
                 const cols = memberCodes.length > 4 ? 3 : 2;
                 const cellW = 360;
@@ -3656,25 +3691,27 @@ export default function TopologyGraph({
         >
             {/* Top Control Bar (Docked — never overlaps canvas floating bars) */}
             <div className="relative z-30 shrink-0 flex flex-wrap items-center gap-2 bg-slate-950/95 backdrop-blur-md px-3 py-2 border-b border-slate-800 shadow-lg">
-                {/* Canvas Switch/Site Visibility Picker Toggle */}
-                <button
-                    type="button"
-                    onClick={() => setIsSiteManagerOpen(prev => !prev)}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-sm ${
-                        isSiteManagerOpen
-                            ? "bg-blue-600 text-white shadow-sm ring-1 ring-blue-400"
-                            : "bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800"
-                    }`}
-                    title="Open Canvas Picker (Toggle individual sites, floors, or switches on the map)"
-                >
-                    {isSiteManagerOpen ? <PanelLeftClose className="w-3.5 h-3.5" /> : <PanelLeft className="w-3.5 h-3.5 text-blue-400" />}
-                    <span>Canvas Picker</span>
-                    {deselectedSwitches.size > 0 && (
-                        <span className="bg-amber-500/20 text-amber-300 text-[10px] font-mono px-1.5 py-0.2 rounded-full border border-amber-500/40">
-                            {unifiedDevices.length - deselectedSwitches.size}/{unifiedDevices.length}
-                        </span>
-                    )}
-                </button>
+                {/* Canvas Switch/Site Visibility Picker Toggle (hidden when unified external sidebar is active) */}
+                {!hideInternalCanvasPicker && (
+                    <button
+                        type="button"
+                        onClick={() => setIsSiteManagerOpen(prev => !prev)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-sm ${
+                            isSiteManagerOpen
+                                ? "bg-blue-600 text-white shadow-sm ring-1 ring-blue-400"
+                                : "bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800"
+                        }`}
+                        title="Open Canvas Picker (Toggle individual sites, floors, or switches on the map)"
+                    >
+                        {isSiteManagerOpen ? <PanelLeftClose className="w-3.5 h-3.5" /> : <PanelLeft className="w-3.5 h-3.5 text-blue-400" />}
+                        <span>Canvas Picker</span>
+                        {deselectedSwitches.size > 0 && (
+                            <span className="bg-amber-500/20 text-amber-300 text-[10px] font-mono px-1.5 py-0.2 rounded-full border border-amber-500/40">
+                                {unifiedDevices.length - deselectedSwitches.size}/{unifiedDevices.length}
+                            </span>
+                        )}
+                    </button>
+                )}
 
                 {/* Blank Canvas / Custom Map Builder Controls */}
                 <button
