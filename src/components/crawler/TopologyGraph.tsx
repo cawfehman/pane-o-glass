@@ -1330,6 +1330,41 @@ export default function TopologyGraph({
 
     const [blankCanvasSearch, setBlankCanvasSearch] = useState("");
     const [dismissedBlankOverlay, setDismissedBlankOverlay] = useState(false);
+    const [isBlankSavePromptOpen, setIsBlankSavePromptOpen] = useState(false);
+    const [blankSaveName, setBlankSaveName] = useState("");
+    const [savingBeforeBlank, setSavingBeforeBlank] = useState(false);
+
+    const buildSuggestedCanvasName = () => {
+        const dateLabel = new Date().toLocaleDateString("en-US", { month: "short", day: "numeric" });
+        const visibleSites = Array.from(new Set(
+            filteredDevices.map(d => parseDeviceSiteAndIdf(d.hostname, d.site, d.idf).site)
+        )).sort();
+        if (deselectedSwitches.size === 0) {
+            return `Enterprise Layout (${dateLabel})`;
+        }
+        if (visibleSites.length >= 1 && visibleSites.length <= 3) {
+            return `${visibleSites.join(" + ")} Map (${dateLabel})`;
+        }
+        if (visibleSites.length > 3) {
+            return `Custom Map - ${visibleSites.length} Sites (${dateLabel})`;
+        }
+        return `Custom Topology (${dateLabel})`;
+    };
+
+    const executeStartBlankCanvas = () => {
+        setSiteFilter("ALL");
+        setActiveDrillHub(null);
+        setSiteOffsets({});
+        setActiveLayoutView("auto");
+        setBlankCanvasSearch("");
+        setDismissedBlankOverlay(false);
+        setIsBlankSavePromptOpen(false);
+        deselectAllSwitches();
+        if (!hideInternalCanvasPicker) {
+            setIsSiteManagerOpen(true);
+        }
+    };
+
     const selectAllSwitches = () => {
         setDismissedBlankOverlay(false);
         setDeselectedSwitches(new Set());
@@ -1339,13 +1374,46 @@ export default function TopologyGraph({
         setDeselectedSwitches(all);
     };
     const handleStartBlankCanvas = () => {
-        setSiteFilter("ALL");
-        setActiveDrillHub(null);
-        setBlankCanvasSearch("");
-        setDismissedBlankOverlay(false);
-        deselectAllSwitches();
-        if (!hideInternalCanvasPicker) {
-            setIsSiteManagerOpen(true);
+        const hasWorkInProgress =
+            (deselectedSwitches.size > 0 && filteredDevices.length > 0) ||
+            Object.keys(siteOffsets).length > 0;
+        if (hasWorkInProgress) {
+            setBlankSaveName(buildSuggestedCanvasName());
+            setIsBlankSavePromptOpen(true);
+            return;
+        }
+        executeStartBlankCanvas();
+    };
+
+    const handleSaveAndStartBlank = async () => {
+        const nameToSave = blankSaveName.trim() || buildSuggestedCanvasName();
+        setSavingBeforeBlank(true);
+        try {
+            const payloadLayout = deselectedSwitches.size > 0
+                ? {
+                    __v: 2,
+                    siteOffsets,
+                    visibleSwitches: unifiedDevices
+                        .map(d => d.canonicalHostname || d.hostname)
+                        .filter(h => !deselectedSwitches.has(h))
+                }
+                : siteOffsets;
+            await fetch("/api/crawler/views", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    name: nameToSave,
+                    description: `Saved before starting a new blank canvas (${filteredDevices.length} switches)`,
+                    snapshotId: snapshotId || "master",
+                    layoutData: payloadLayout
+                })
+            });
+            await fetchSavedViews();
+        } catch (err) {
+            console.error("Failed saving canvas before blank:", err);
+        } finally {
+            setSavingBeforeBlank(false);
+            executeStartBlankCanvas();
         }
     };
     const handleAddDeviceToCanvas = (canonicalHost: string) => {
@@ -2403,7 +2471,7 @@ export default function TopologyGraph({
         let maxCanvasWidth = 0;
         let maxCanvasHeight = 0;
 
-        if (siteClusterMode === "topological") {
+        if (siteClusterMode === "topological" && deselectedSwitches.size === 0) {
             // Hub-Centric Drill-Down & Constellation Placement Engine
             // KEL is the most central primary core location of the enterprise backbone.
             // 5 Main Hubs: KEL (core center), CRM (North-West), WDC (North-East), RDG (South-East), VMM (West).
@@ -3242,7 +3310,7 @@ export default function TopologyGraph({
         // In Backbone Overview (activeDrillHub === null) or Campus mode:
         // Ensure WAN highways exist between central KEL and peer hubs (CRM, WDC, RDG, VMM)
         // so the user always sees the labeled, informative primary hub WAN links
-        if (siteClusterMode === "topological") {
+        if (siteClusterMode === "topological" && deselectedSwitches.size === 0) {
             const centralHub = "KEL";
             const boxKel = siteBoxMap.get(centralHub);
 
@@ -5199,10 +5267,10 @@ export default function TopologyGraph({
                     </div>
                 )}
 
-                {/* Subtle re-open pill when user dismissed the starter box on an empty canvas */}
+                {/* Subtle re-open pill when user dismissed the starter box on an empty canvas (bottom-right, clear of legend) */}
                 {filteredDevices.length === 0 && unifiedDevices.length > 0 && dismissedBlankOverlay && (
-                    <div className="absolute bottom-5 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 bg-slate-900/90 backdrop-blur-md border border-slate-700/80 rounded-full px-4 py-2 shadow-xl">
-                        <span className="text-xs text-slate-400">Blank canvas — drag sites or switches from the left sidebar, or</span>
+                    <div className="absolute bottom-4 right-4 z-20 flex items-center gap-2 bg-slate-900/95 backdrop-blur-md border border-slate-700/80 rounded-xl px-3.5 py-2 shadow-xl">
+                        <span className="text-xs text-slate-400">Blank canvas — drag from sidebar or</span>
                         <button
                             type="button"
                             onClick={() => setDismissedBlankOverlay(false)}
@@ -5210,6 +5278,81 @@ export default function TopologyGraph({
                         >
                             Quick-Add Starter
                         </button>
+                    </div>
+                )}
+
+                {/* Prompt to Save Current Canvas Before Starting a New Blank Canvas */}
+                {isBlankSavePromptOpen && (
+                    <div
+                        data-stop-canvas-wheel="true"
+                        onWheel={(e) => e.stopPropagation()}
+                        className="absolute inset-0 z-40 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+                    >
+                        <div className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl p-5 space-y-4">
+                            <div className="flex items-start justify-between gap-3">
+                                <div>
+                                    <h3 className="text-sm font-bold text-white">Save current canvas before clearing?</h3>
+                                    <p className="text-xs text-slate-400 mt-0.5">
+                                        You have an active map in progress ({filteredDevices.length} switch{filteredDevices.length === 1 ? "" : "es"}). Save it as a reusable view or discard and start fresh.
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setIsBlankSavePromptOpen(false)}
+                                    className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                                >
+                                    <X className="w-4 h-4" />
+                                </button>
+                            </div>
+
+                            <div className="space-y-1.5">
+                                <label className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider">
+                                    Suggested View Name
+                                </label>
+                                <input
+                                    type="text"
+                                    value={blankSaveName}
+                                    onChange={(e) => setBlankSaveName(e.target.value)}
+                                    placeholder="Enter view name..."
+                                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-sky-500"
+                                    autoFocus
+                                    onKeyDown={(e) => {
+                                        if (e.key === "Enter" && !savingBeforeBlank) handleSaveAndStartBlank();
+                                        if (e.key === "Escape") setIsBlankSavePromptOpen(false);
+                                    }}
+                                />
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800">
+                                <button
+                                    type="button"
+                                    onClick={executeStartBlankCanvas}
+                                    disabled={savingBeforeBlank}
+                                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-950/80 text-slate-300 hover:text-rose-200 border border-slate-700 hover:border-rose-700/60 text-xs font-semibold transition cursor-pointer"
+                                >
+                                    Discard &amp; Blank
+                                </button>
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => setIsBlankSavePromptOpen(false)}
+                                        disabled={savingBeforeBlank}
+                                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold border border-slate-700 transition cursor-pointer"
+                                    >
+                                        Cancel
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={handleSaveAndStartBlank}
+                                        disabled={savingBeforeBlank}
+                                        className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                                    >
+                                        <Sparkles className="w-3.5 h-3.5" />
+                                        <span>{savingBeforeBlank ? "Saving..." : "Save & Start Blank"}</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 )}
 
