@@ -11,7 +11,7 @@ export async function GET(request: NextRequest) {
     try {
         const session = await auth();
         const role = (session?.user as any)?.role || 'USER';
-        if (!session?.user || !(await hasPermission(role, 'crawler'))) {
+        if (!session?.user || !(await hasPermission(role, 'crawler', session.user.id))) {
             return NextResponse.json({ error: "Forbidden: Netcrawler permission required." }, { status: 403 });
         }
 
@@ -25,10 +25,15 @@ export async function GET(request: NextRequest) {
             return NextResponse.json({ logs: [] });
         }
 
+        const resolvedRunsDir = path.resolve(runsDir);
+
         // If specific snapshotId requested
         if (snapshotId) {
-            const targetFile = path.join(runsDir, `crawl_snapshot_${snapshotId}.log`);
-            if (!fs.existsSync(targetFile)) {
+            if (!/^[a-zA-Z0-9_-]{1,64}$/.test(snapshotId)) {
+                return NextResponse.json({ error: "Invalid snapshotId format." }, { status: 400 });
+            }
+            const targetFile = path.resolve(runsDir, `crawl_snapshot_${snapshotId}.log`);
+            if (!targetFile.startsWith(resolvedRunsDir + path.sep) || !fs.existsSync(targetFile)) {
                 return NextResponse.json({ error: "Log file not found for this snapshot." }, { status: 404 });
             }
 
@@ -56,8 +61,11 @@ export async function GET(request: NextRequest) {
         // If specific file requested
         if (fileName) {
             const safeName = path.basename(fileName);
-            const targetFile = path.join(runsDir, safeName);
-            if (!fs.existsSync(targetFile)) {
+            if (!/^[a-zA-Z0-9_.-]+\.log$/.test(safeName)) {
+                return NextResponse.json({ error: "Invalid log filename." }, { status: 400 });
+            }
+            const targetFile = path.resolve(runsDir, safeName);
+            if (!targetFile.startsWith(resolvedRunsDir + path.sep) || !fs.existsSync(targetFile)) {
                 return NextResponse.json({ error: "Specified log file not found." }, { status: 404 });
             }
 

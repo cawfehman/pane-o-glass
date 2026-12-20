@@ -576,7 +576,7 @@ export async function POST(request: NextRequest) {
     try {
         const session = await auth();
         const role = (session?.user as any)?.role || 'USER';
-        if (!session?.user || !(await hasPermission(role, 'crawler'))) {
+        if (!session?.user || !(await hasPermission(role, 'crawler', session.user.id))) {
             return NextResponse.json({ error: "Forbidden: Netcrawler permission required." }, { status: 403 });
         }
 

@@ -204,11 +204,13 @@ export async function fetchWlcClientTelemetry(mac: string): Promise<WlcClientTel
     }
 
     const clean = (s: string) => s.replace(/^"|"$/g, '').trim();
-    const community = clean(process.env.WLC_SNMP_COMMUNITY || 'InfoSecUtil-02a');
-    const controllers = [
-        { name: 'KEL-2MC-WLC-CAMPUS', ip: clean(process.env.WLC_CAMPUS_IP || '172.18.163.99') },
-        { name: 'KEL-2MC-WLC-AMB', ip: clean(process.env.WLC_AMB_IP || '172.18.163.105') }
-    ];
+    const community = clean(process.env.WLC_SNMP_COMMUNITY || '');
+    const controllers = community
+        ? [
+            process.env.WLC_CAMPUS_IP ? { name: 'KEL-2MC-WLC-CAMPUS', ip: clean(process.env.WLC_CAMPUS_IP) } : null,
+            process.env.WLC_AMB_IP ? { name: 'KEL-2MC-WLC-AMB', ip: clean(process.env.WLC_AMB_IP) } : null
+        ].filter((c): c is { name: string; ip: string } => Boolean(c && c.ip))
+        : [];
 
     // OIDs for AIRESPACE-WIRELESS-MIB bsnMobileStationTable (1.3.6.1.4.1.14179.2.1.4.1)
     const baseOid = [1, 3, 6, 1, 4, 1, 14179, 2, 1, 4, 1];

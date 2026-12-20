@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { hasPermission } from "@/app/actions/permissions";
 
 function ipToLong(ip: string): number {
     const parts = ip.trim().split(".").map(Number);
@@ -24,8 +25,12 @@ function normalizeMac(mac: string): string {
 export async function POST(request: NextRequest) {
     try {
         const session = await auth();
+        const role = (session?.user as any)?.role || "USER";
         if (!session?.user) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        }
+        if (!(await hasPermission(role, "crawler", session.user.id))) {
+            return NextResponse.json({ error: "Forbidden: Netcrawler permission required." }, { status: 403 });
         }
 
         const body = await request.json();
