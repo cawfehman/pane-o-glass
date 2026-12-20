@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 
 import TopologyGraph from "@/components/crawler/TopologyGraph";
+import HierarchicalMapCanvas from "@/components/crawler/HierarchicalMapCanvas";
 import TopologyHierarchySidebar from "@/components/crawler/TopologyHierarchySidebar";
 import SiteInventoryManager from "@/components/crawler/SiteInventoryManager";
 import NetworkOverviewReport from "@/components/crawler/NetworkOverviewReport";
@@ -85,6 +86,7 @@ export default function AdminCrawlerPage() {
 
     // Active sub-view tab
     const [activeTab, setActiveTab] = useState<"overview" | "inventory" | "topology" | "tracer" | "failures">("inventory");
+    const [topologyViewMode, setTopologyViewMode] = useState<"atlas" | "canvas">("atlas");
     const [topologyDeselectedSwitches, setTopologyDeselectedSwitches] = useState<Set<string>>(new Set());
     const [inventoryFocusHostname, setInventoryFocusHostname] = useState<string | null>(null);
 
@@ -844,30 +846,81 @@ export default function AdminCrawlerPage() {
                         />
 
                         <div className="flex-1 min-w-0 rounded-2xl border border-slate-800 flex flex-col bg-slate-900/40 shadow-xl h-full overflow-hidden relative">
-                            <TopologyGraph
-                                devices={devices}
-                                links={links}
-                                siteDirectory={currentSnapshotData?.siteDirectory}
-                                selectedDevice={selectedDevice}
-                                onSelectDevice={(d) => setSelectedDevice(d)}
-                                onInspectSite={(siteCode) => setInspectedSiteCode(siteCode)}
-                                activeHopDevices={activeHopDevices}
-                                highlightedLinks={highlightedLinks}
-                                onReseedDevice={(d) => {
-                                    setReseedDevice(d);
-                                    setIsCrawlModalOpen(true);
-                                }}
-                                onRefreshSnapshot={() => {
-                                    if (selectedSnapshotId) fetchSnapshotDetails(selectedSnapshotId);
-                                }}
-                                locateSiteCode={locateSiteCode}
-                                snapshotId={selectedSnapshotId}
-                                onEditSite={handleOpenEditSite}
-                                deselectedSwitches={topologyDeselectedSwitches}
-                                onDeselectedSwitchesChange={setTopologyDeselectedSwitches}
-                                hideInternalCanvasPicker={true}
-                                className="relative w-full flex-1 h-full min-h-0 border-0 rounded-none bg-transparent"
-                            />
+                            {/* Topology Mode Switcher Bar: Auto-Atlas (Drill-Down) vs Custom / Blank Canvas */}
+                            <div className="shrink-0 px-3 py-1.5 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-1 bg-slate-900 p-0.5 rounded-xl border border-slate-800">
+                                    <button
+                                        type="button"
+                                        onClick={() => setTopologyViewMode("atlas")}
+                                        className={`px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+                                            topologyViewMode === "atlas"
+                                                ? "bg-blue-600 text-white shadow-sm"
+                                                : "text-slate-400 hover:text-white"
+                                        }`}
+                                    >
+                                        <Compass className="w-3.5 h-3.5" />
+                                        <span>Auto-Atlas (Drill-Down)</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setTopologyViewMode("canvas")}
+                                        className={`px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+                                            topologyViewMode === "canvas"
+                                                ? "bg-emerald-600 text-white shadow-sm"
+                                                : "text-slate-400 hover:text-white"
+                                        }`}
+                                    >
+                                        <Layers className="w-3.5 h-3.5" />
+                                        <span>Custom / Blank Canvas</span>
+                                    </button>
+                                </div>
+                                <span className="text-[11px] text-slate-500 hidden md:inline">
+                                    {topologyViewMode === "atlas"
+                                        ? "Double-click any Group, Site, or Closet to drill down • Wheel zooms • Drag to arrange"
+                                        : "Build custom maps from a blank canvas or saved views"}
+                                </span>
+                            </div>
+
+                            {topologyViewMode === "atlas" ? (
+                                <HierarchicalMapCanvas
+                                    devices={devices}
+                                    links={links}
+                                    siteDirectory={currentSnapshotData?.siteDirectory}
+                                    snapshotId={selectedSnapshotId}
+                                    locateSiteCode={locateSiteCode}
+                                    onInspectDevice={(hostname) => {
+                                        setSelectedDevice(null);
+                                        setInventoryFocusHostname(hostname);
+                                        setActiveTab("inventory");
+                                    }}
+                                    className="relative w-full flex-1 h-full min-h-0 border-0 rounded-none bg-transparent"
+                                />
+                            ) : (
+                                <TopologyGraph
+                                    devices={devices}
+                                    links={links}
+                                    siteDirectory={currentSnapshotData?.siteDirectory}
+                                    selectedDevice={selectedDevice}
+                                    onSelectDevice={(d) => setSelectedDevice(d)}
+                                    onInspectSite={(siteCode) => setInspectedSiteCode(siteCode)}
+                                    activeHopDevices={activeHopDevices}
+                                    highlightedLinks={highlightedLinks}
+                                    onReseedDevice={(d) => {
+                                        setReseedDevice(d);
+                                        setIsCrawlModalOpen(true);
+                                    }}
+                                    onRefreshSnapshot={() => {
+                                        if (selectedSnapshotId) fetchSnapshotDetails(selectedSnapshotId);
+                                    }}
+                                    locateSiteCode={locateSiteCode}
+                                    snapshotId={selectedSnapshotId}
+                                    onEditSite={handleOpenEditSite}
+                                    deselectedSwitches={topologyDeselectedSwitches}
+                                    onDeselectedSwitchesChange={setTopologyDeselectedSwitches}
+                                    hideInternalCanvasPicker={true}
+                                    className="relative w-full flex-1 h-full min-h-0 border-0 rounded-none bg-transparent"
+                                />
+                            )}
                         </div>
                     </div>
                 )}
