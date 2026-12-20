@@ -1326,7 +1326,11 @@ export default function TopologyGraph({
     };
 
     const [blankCanvasSearch, setBlankCanvasSearch] = useState("");
-    const selectAllSwitches = () => setDeselectedSwitches(new Set());
+    const [dismissedBlankOverlay, setDismissedBlankOverlay] = useState(false);
+    const selectAllSwitches = () => {
+        setDismissedBlankOverlay(false);
+        setDeselectedSwitches(new Set());
+    };
     const deselectAllSwitches = () => {
         const all = new Set(unifiedDevices.map(d => d.canonicalHostname || d.hostname));
         setDeselectedSwitches(all);
@@ -1335,6 +1339,7 @@ export default function TopologyGraph({
         setSiteFilter("ALL");
         setActiveDrillHub(null);
         setBlankCanvasSearch("");
+        setDismissedBlankOverlay(false);
         deselectAllSwitches();
         if (!hideInternalCanvasPicker) {
             setIsSiteManagerOpen(true);
@@ -5015,22 +5020,30 @@ export default function TopologyGraph({
                     )}
                 </div>
 
-                {/* Blank Canvas Quick-Builder Overlay */}
-                {filteredDevices.length === 0 && unifiedDevices.length > 0 && (
+                {/* Blank Canvas Quick-Builder Overlay (Dismissible — click X or Keep Blank to use raw grid) */}
+                {filteredDevices.length === 0 && unifiedDevices.length > 0 && !dismissedBlankOverlay && (
                     <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none p-6">
                         <div className="pointer-events-auto w-full max-w-lg bg-slate-900/95 backdrop-blur-md border border-slate-700/80 rounded-2xl shadow-2xl p-6 space-y-4">
-                            <div className="flex items-center justify-between gap-3">
+                            <div className="flex items-start justify-between gap-3">
                                 <div className="flex items-center gap-3">
-                                    <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
+                                    <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 shrink-0">
                                         <LayoutGrid className="w-5 h-5" />
                                     </div>
                                     <div>
-                                        <h3 className="text-sm font-bold text-white">Blank Canvas — Map Builder</h3>
+                                        <h3 className="text-sm font-bold text-white">Blank Canvas — Pick a Starting Point (Optional)</h3>
                                         <p className="text-xs text-slate-400">
-                                            Add specific switches or sites below, use the Site Manager sidebar, or click <span className="text-cyan-300 font-semibold">+1 Hop</span> to grow outward.
+                                            Pick a starter switch/site below, or close this box to drag &amp; drop from the left sidebar onto an empty grid.
                                         </p>
                                     </div>
                                 </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setDismissedBlankOverlay(true)}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer shrink-0"
+                                    title="Dismiss and work on an empty blank canvas"
+                                >
+                                    <X className="w-4 h-4" />
+                                </button>
                             </div>
 
                             {/* Quick Search to Add a Device */}
@@ -5100,24 +5113,52 @@ export default function TopologyGraph({
                                 </div>
                             )}
 
-                            <div className="flex items-center justify-between pt-2 border-t border-slate-800">
+                            <div className="flex items-center justify-between pt-2 border-t border-slate-800 gap-2">
                                 <button
                                     type="button"
-                                    onClick={() => setIsSiteManagerOpen(true)}
-                                    className="px-3 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/40 text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
-                                >
-                                    <PanelLeft className="w-3.5 h-3.5" />
-                                    <span>Browse Site Tree</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={selectAllSwitches}
+                                    onClick={() => setDismissedBlankOverlay(true)}
                                     className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition cursor-pointer"
                                 >
-                                    Restore All ({unifiedDevices.length})
+                                    Keep Canvas Blank
                                 </button>
+                                <div className="flex items-center gap-2">
+                                    {!hideInternalCanvasPicker && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setDismissedBlankOverlay(true);
+                                                setIsSiteManagerOpen(true);
+                                            }}
+                                            className="px-3 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/40 text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
+                                        >
+                                            <PanelLeft className="w-3.5 h-3.5" />
+                                            <span>Browse Site Tree</span>
+                                        </button>
+                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={selectAllSwitches}
+                                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition cursor-pointer"
+                                    >
+                                        Restore All ({unifiedDevices.length})
+                                    </button>
+                                </div>
                             </div>
                         </div>
+                    </div>
+                )}
+
+                {/* Subtle re-open pill when user dismissed the starter box on an empty canvas */}
+                {filteredDevices.length === 0 && unifiedDevices.length > 0 && dismissedBlankOverlay && (
+                    <div className="absolute bottom-5 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 bg-slate-900/90 backdrop-blur-md border border-slate-700/80 rounded-full px-4 py-2 shadow-xl">
+                        <span className="text-xs text-slate-400">Blank canvas — drag sites or switches from the left sidebar, or</span>
+                        <button
+                            type="button"
+                            onClick={() => setDismissedBlankOverlay(false)}
+                            className="text-xs font-semibold text-emerald-400 hover:text-emerald-300 underline cursor-pointer"
+                        >
+                            Quick-Add Starter
+                        </button>
                     </div>
                 )}
 
