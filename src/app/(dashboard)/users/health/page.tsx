@@ -1311,7 +1311,10 @@ export default function SystemHealthPage() {
                                         "Telemetry Collector": 5 * 60 * 1000,
                                         "VPN Health Probes": 5 * 60 * 1000,
                                         "AnyConnect Cache Pre-Warm": 2 * 60 * 1000,
-                                        "AD Lifecycle & Password Sync": 10 * 60 * 1000
+                                        "AD Lifecycle & Password Sync": 10 * 60 * 1000,
+                                        "WLC Wireless IP Sync": 30 * 60 * 1000,
+                                        "Nightly Network Crawler": 24 * 60 * 60 * 1000,
+                                        "Network Crawler": 24 * 60 * 60 * 1000
                                     };
                                     
                                     const lastRunTime = new Date(job.lastRun).getTime();
@@ -1376,6 +1379,48 @@ export default function SystemHealthPage() {
                                         </div>
                                     );
                                 })}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* IPAM & Wireless Telemetry Storage (30-Day Retention) */}
+                    {metrics.ipamTelemetry && (
+                        <div className="glass-card flex flex-col gap-3">
+                            <div className="flex items-center justify-between border-b border-border-color pb-2">
+                                <h3 className="m-0">IPAM &amp; Wireless Telemetry Storage</h3>
+                                <span className="text-[0.7rem] font-mono px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                                    30-Day Rolling Retention
+                                </span>
+                            </div>
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono">
+                                <div className="bg-black/20 border border-white/5 rounded-lg p-3">
+                                    <div className="text-[0.7rem] text-text-secondary font-sans">Total Sightings</div>
+                                    <div className="text-lg font-bold text-text-primary mt-0.5">
+                                        {metrics.ipamTelemetry.totalRows.toLocaleString()}
+                                    </div>
+                                </div>
+                                <div className="bg-black/20 border border-white/5 rounded-lg p-3">
+                                    <div className="text-[0.7rem] text-text-secondary font-sans">Wired (ARP / SVI)</div>
+                                    <div className="text-lg font-bold text-sky-400 mt-0.5">
+                                        {metrics.ipamTelemetry.wiredRows.toLocaleString()}
+                                    </div>
+                                </div>
+                                <div className="bg-black/20 border border-white/5 rounded-lg p-3">
+                                    <div className="text-[0.7rem] text-text-secondary font-sans">Wireless (WLC / Aruba / Meraki)</div>
+                                    <div className="text-lg font-bold text-emerald-400 mt-0.5">
+                                        {metrics.ipamTelemetry.wirelessRows.toLocaleString()}
+                                    </div>
+                                </div>
+                                <div className="bg-black/20 border border-white/5 rounded-lg p-3">
+                                    <div className="text-[0.7rem] text-text-secondary font-sans">Crawl Snapshots</div>
+                                    <div className="text-lg font-bold text-purple-300 mt-0.5">
+                                        {metrics.ipamTelemetry.snapshotsCount.toLocaleString()}
+                                    </div>
+                                </div>
+                            </div>
+                            <div className="flex flex-wrap justify-between gap-2 text-[0.75rem] text-text-muted font-mono pt-1">
+                                <span>Oldest Sighting: {metrics.ipamTelemetry.oldestSeenAt ? new Date(metrics.ipamTelemetry.oldestSeenAt).toLocaleString() : "—"}</span>
+                                <span>Latest Sighting: {metrics.ipamTelemetry.newestSeenAt ? new Date(metrics.ipamTelemetry.newestSeenAt).toLocaleString() : "—"}</span>
                             </div>
                         </div>
                     )}

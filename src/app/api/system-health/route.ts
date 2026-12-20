@@ -105,7 +105,8 @@ export async function GET() {
             sqliteTelemetry,
             creditInfo,
             pendingQueueCount,
-            totalShunCount
+            totalShunCount,
+            ipamTelemetry
         ] = await Promise.all([
             graylogPromise,
             getCpuUsagePercent(),
@@ -124,7 +125,30 @@ export async function GET() {
             }),
             getIpLocateCreditStatus().catch(() => null),
             prisma.shunDatabaseIp.count({ where: { enrichedAt: null } }).catch(() => 0),
-            prisma.shunDatabaseIp.count().catch(() => 0)
+            prisma.shunDatabaseIp.count().catch(() => 0),
+            (async () => {
+                try {
+                    const [totalRows, wirelessRows, snapshotsCount, bounds] = await Promise.all([
+                        prisma.crawlerIpSighting.count(),
+                        prisma.crawlerIpSighting.count({ where: { recordType: "WIRELESS" } }),
+                        prisma.crawlSnapshot.count(),
+                        prisma.crawlerIpSighting.aggregate({
+                            _min: { seenAt: true },
+                            _max: { seenAt: true }
+                        })
+                    ]);
+                    return {
+                        totalRows,
+                        wiredRows: Math.max(0, totalRows - wirelessRows),
+                        wirelessRows,
+                        snapshotsCount,
+                        oldestSeenAt: bounds._min.seenAt ? bounds._min.seenAt.toISOString() : null,
+                        newestSeenAt: bounds._max.seenAt ? bounds._max.seenAt.toISOString() : null
+                    };
+                } catch {
+                    return null;
+                }
+            })()
         ]);
 
         const diskUsageInfo = getDiskUsage();
@@ -167,6 +191,7 @@ export async function GET() {
             graylogHealth,
             rotatingPassword: getRotatingPassword(0),
             sqlite: sqliteTelemetry,
+            ipamTelemetry,
             iplocate: creditInfo ? {
                 ...creditInfo,
                 queueBacklog: {

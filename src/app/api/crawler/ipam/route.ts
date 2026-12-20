@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasPermission } from "@/app/actions/permissions";
 import { ensureIpSightingsBackfilled } from "@/lib/crawler/ipam-sync";
+import { logAudit } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
 
@@ -51,6 +52,11 @@ export async function GET(request: NextRequest) {
 
         // 1. If specific IP or MAC timeline requested, return full 30-day chronological sightings (+ VPN client assignments)
         if (ipHistoryQuery || macHistoryQuery) {
+            logAudit(
+                "IPAM_LOOKUP",
+                `Queried 30-day IPAM timeline for ${ipHistoryQuery ? `IP ${ipHistoryQuery}` : `MAC ${macHistoryQuery}`}`,
+                session.user.id
+            ).catch(() => {});
             const whereClause: any = { seenAt: { gte: thirtyDaysAgo } };
             if (ipHistoryQuery) whereClause.ipAddress = ipHistoryQuery;
             if (macHistoryQuery) {
@@ -401,6 +407,19 @@ export async function GET(request: NextRequest) {
         const totalIpRecords = ipRecords.length;
         const startIdx = (page - 1) * limit;
         const responseIpRecords = isExport ? ipRecords : ipRecords.slice(startIdx, startIdx + limit);
+
+        if (isExport) {
+            const filterSummary = [
+                subnetFilter ? `subnet=${subnetFilter}` : null,
+                recordTypeParam !== "ALL" ? `type=${recordTypeParam}` : null,
+                search ? `q=${search}` : null
+            ].filter(Boolean).join(", ") || "all";
+            logAudit(
+                "IPAM_EXPORT",
+                `Exported ${totalIpRecords} IPAM IP/MAC sightings (window=${windowParam}, filters: ${filterSummary})`,
+                session.user.id
+            ).catch(() => {});
+        }
 
         return NextResponse.json({
             needsSchemaPush: false,

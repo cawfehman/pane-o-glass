@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasPermission } from "@/app/actions/permissions";
 import { fetchWlcClientTelemetry } from "@/lib/wlc";
+import { logAudit } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
 
@@ -64,6 +65,11 @@ export async function GET(request: NextRequest) {
                 rssi: h.rssi ?? null,
                 snr: h.snr ?? null
             }));
+            logAudit(
+                "WIRELESS_LIVE_PROBE",
+                `Live wireless signal probe for MAC ${liveMac} (${telemetry?.found ? `${telemetry.wlcName || "WLC"}, RSSI: ${telemetry.rssi ?? "—"} dBm` : "not associated"})`,
+                session.user.id
+            ).catch(() => {});
             return NextResponse.json({ telemetry, history });
         }
 
@@ -406,6 +412,22 @@ export async function GET(request: NextRequest) {
         const totalClients = clients.length;
         const startIdx = (page - 1) * limit;
         const responseClients = isExport ? clients : clients.slice(startIdx, startIdx + limit);
+
+        if (isExport) {
+            const filterSummary = [
+                controllerFilter ? `controller=${controllerFilter}` : null,
+                ssidFilter ? `ssid=${ssidFilter}` : null,
+                siteFilter ? `site=${siteFilter}` : null,
+                apFilter ? `ap=${apFilter}` : null,
+                weakOnly ? "weakOnly=1" : null,
+                q ? `q=${q}` : null
+            ].filter(Boolean).join(", ") || "all";
+            logAudit(
+                "WIRELESS_EXPORT",
+                `Exported ${totalClients} wireless client records (window=${windowParam}, filters: ${filterSummary})`,
+                session.user.id
+            ).catch(() => {});
+        }
 
         return NextResponse.json({
             needsSchemaPush: false,

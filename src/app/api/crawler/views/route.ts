@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { auth } from '@/lib/auth';
 import { hasPermission } from '@/app/actions/permissions';
+import { logAudit } from '@/lib/audit';
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -107,6 +108,12 @@ export async function POST(req: Request) {
                 }
             });
 
+            await logAudit(
+                "TOPOLOGY_VIEW_SAVE",
+                `Saved topology map view "${savedView.name}" (${savedView.isPublic ? "public" : "private"})`,
+                session.user.id
+            ).catch(() => {});
+
             return NextResponse.json({ success: true, view: savedView });
         } catch (dbErr: any) {
             await prisma.$executeRawUnsafe(`
@@ -142,6 +149,12 @@ export async function POST(req: Request) {
                     updatedAt: new Date()
                 }
             });
+            await logAudit(
+                "TOPOLOGY_VIEW_SAVE",
+                `Saved topology map view "${savedView.name}" (${savedView.isPublic ? "public" : "private"})`,
+                session.user.id
+            ).catch(() => {});
+
             return NextResponse.json({ success: true, view: savedView });
         }
     } catch (e: any) {
@@ -164,9 +177,15 @@ export async function DELETE(req: Request) {
             return NextResponse.json({ error: 'View ID is required' }, { status: 400 });
         }
 
-        await prisma.crawlerSavedView.delete({
+        const deleted = await prisma.crawlerSavedView.delete({
             where: { id }
         });
+
+        await logAudit(
+            "TOPOLOGY_VIEW_DELETE",
+            `Deleted topology map view "${deleted.name}" (${id})`,
+            session.user.id
+        ).catch(() => {});
 
         return NextResponse.json({ success: true });
     } catch (e: any) {
