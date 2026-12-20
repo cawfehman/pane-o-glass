@@ -157,17 +157,26 @@ async function pollController(ctrl: WlcTarget, community: string) {
 
 async function pollArubaController(ctrl: WlcTarget, community: string) {
     // Aruba WLSX-USER-MIB (wlsxUserEntry: .1.3.6.1.4.1.14823.2.2.1.4.1.2.1)
-    // Index suffix is <6-octet-MAC>.<4-octet-IP>
-    const OID_USER_IP = ".1.3.6.1.4.1.14823.2.2.1.4.1.2.1.3";
-    const OID_USER_AP = ".1.3.6.1.4.1.14823.2.2.1.4.1.2.1.6";
-    const OID_USER_ESSID = ".1.3.6.1.4.1.14823.2.2.1.4.1.2.1.12";
-    const OID_USER_VLAN = ".1.3.6.1.4.1.14823.2.2.1.4.1.2.1.24";
+    // Index suffix is <6-octet-MAC>.<4-octet-IP> (e.g. 0.3.127.1.225.29.192.168.48.67)
+    // Verified live against CRMC Aruba AOS controllers:
+    //   .4  = nUserRole        (e.g. "CRMC-Internal" — fallback if ESSID unavailable)
+    //   .10 = nUserApLocation  (AP Name, e.g. "f4:2e:7f:cd:6f:e4-515")
+    //   .11 = nUserApBSSID     (AP Radio BSSID hex, e.g. "6C C4 9F 9F 41 C5")
+    //   .17 = nUserCurrentVlan (VLAN ID, e.g. 200)
+    // Aruba WLSX-WLAN-MIB:
+    //   .1.3.6.1.4.1.14823.2.2.1.5.2.1.7.1.2 = wlanAPESSID (indexed by BSSID)
+    const OID_USER_ROLE = ".1.3.6.1.4.1.14823.2.2.1.4.1.2.1.4";
+    const OID_USER_AP = ".1.3.6.1.4.1.14823.2.2.1.4.1.2.1.10";
+    const OID_USER_BSSID = ".1.3.6.1.4.1.14823.2.2.1.4.1.2.1.11";
+    const OID_USER_VLAN = ".1.3.6.1.4.1.14823.2.2.1.4.1.2.1.17";
+    const OID_BSSID_ESSID = ".1.3.6.1.4.1.14823.2.2.1.5.2.1.7.1.2";
 
-    const [ipRows, apRows, ssidRows, vlanRows] = await Promise.all([
-        snmpWalkOid(ctrl.ip, community, OID_USER_IP),
+    const [apRows, roleRows, bssidRows, vlanRows, essidRows] = await Promise.all([
         snmpWalkOid(ctrl.ip, community, OID_USER_AP),
-        snmpWalkOid(ctrl.ip, community, OID_USER_ESSID),
-        snmpWalkOid(ctrl.ip, community, OID_USER_VLAN)
+        snmpWalkOid(ctrl.ip, community, OID_USER_ROLE),
+        snmpWalkOid(ctrl.ip, community, OID_USER_BSSID),
+        snmpWalkOid(ctrl.ip, community, OID_USER_VLAN),
+        snmpWalkOid(ctrl.ip, community, OID_BSSID_ESSID)
     ]);
 
     const extractIndex = (oid: string, prefix: string): string | null => {
@@ -176,33 +185,39 @@ async function pollArubaController(ctrl: WlcTarget, community: string) {
         return cleanOid.startsWith(cleanPrefix + ".") ? cleanOid.slice(cleanPrefix.length + 1) : null;
     };
 
-    const indexToMac = (idx: string): string | null => {
+    const parseArubaIndex = (idx: string): { mac: string; ip: string } | null => {
         const parts = idx.split(".").map(n => parseInt(n, 10));
-        if (parts.length < 6 || parts.slice(0, 6).some(n => isNaN(n) || n < 0 || n > 255)) return null;
-        return parts.slice(0, 6).map(n => n.toString(16).padStart(2, "0")).join(":");
+        if (parts.length < 10 || parts.slice(0, 10).some(n => isNaN(n) || n < 0 || n > 255)) return null;
+        const mac = parts.slice(0, 6).map(n => n.toString(16).padStart(2, "0")).join(":");
+        const ip = parts.slice(6, 10).join(".");
+        if (ip === "0.0.0.0") return null;
+        return { mac, ip };
     };
 
-    const apByIdx = new Map<string, string>();
-    const seenAps = new Set<string>();
-    for (const r of apRows) {
-        const idx = extractIndex(r.oid, OID_USER_AP);
-        if (idx && r.value) {
-            const ap = r.value.trim();
-            apByIdx.set(idx, ap);
-            seenAps.add(ap);
-        }
+    const essidByBssid = new Map<string, string>();
+    for (const r of essidRows) {
+        const bssid = oidSuffixToMac(r.oid, OID_BSSID_ESSID);
+        if (bssid && r.value) essidByBssid.set(bssid, r.value.trim());
     }
 
-    const ssidByIdx = new Map<string, string>();
-    for (const r of ssidRows) {
-        const idx = extractIndex(r.oid, OID_USER_ESSID);
-        if (idx && r.value) ssidByIdx.set(idx, r.value.trim());
+    const roleByIdx = new Map<string, string>();
+    for (const r of roleRows) {
+        const idx = extractIndex(r.oid, OID_USER_ROLE);
+        if (idx && r.value) roleByIdx.set(idx, r.value.trim());
+    }
+
+    const bssidByIdx = new Map<string, string>();
+    for (const r of bssidRows) {
+        const idx = extractIndex(r.oid, OID_USER_BSSID);
+        const bssid = parseHexMacValue(r.value);
+        if (idx && bssid) bssidByIdx.set(idx, bssid);
     }
 
     const vlanByIdx = new Map<string, string>();
     for (const r of vlanRows) {
         const idx = extractIndex(r.oid, OID_USER_VLAN);
-        if (idx && r.value) vlanByIdx.set(idx, `VLAN ${r.value.trim()}`);
+        const vlanNum = parseInt(r.value.trim(), 10);
+        if (idx && !isNaN(vlanNum) && vlanNum > 0) vlanByIdx.set(idx, `VLAN ${vlanNum}`);
     }
 
     const clients: Array<{
@@ -216,24 +231,28 @@ async function pollArubaController(ctrl: WlcTarget, community: string) {
         idf: string | null;
     }> = [];
 
-    const ipv4Re = /^(\d{1,3}\.){3}\d{1,3}$/;
-    for (const r of ipRows) {
-        const ip = r.value.trim();
-        if (!ip || ip === "0.0.0.0" || !ipv4Re.test(ip)) continue;
-        const idx = extractIndex(r.oid, OID_USER_IP);
+    const seenAps = new Set<string>();
+    const primaryRows = apRows.length > 0 ? apRows : roleRows;
+    const primaryOid = apRows.length > 0 ? OID_USER_AP : OID_USER_ROLE;
+
+    for (const r of primaryRows) {
+        const idx = extractIndex(r.oid, primaryOid);
         if (!idx) continue;
-        const mac = indexToMac(idx);
-        if (!mac) continue;
-        const apName = apByIdx.get(idx) || null;
-        const ssid = ssidByIdx.get(idx) || null;
+        const parsed = parseArubaIndex(idx);
+        if (!parsed) continue;
+
+        const apName = apRows.length > 0 ? (r.value.trim() || null) : null;
+        if (apName) seenAps.add(apName);
+        const bssid = bssidByIdx.get(idx);
+        const essid = (bssid ? essidByBssid.get(bssid) : null) || roleByIdx.get(idx) || null;
         const vlan = vlanByIdx.get(idx) || null;
         const derived = deriveSiteAndIdfFromAp(apName);
         clients.push({
-            ip,
-            mac,
+            ip: parsed.ip,
+            mac: parsed.mac,
             wlcName: ctrl.name,
             apName: apName || ctrl.name,
-            ssid,
+            ssid: essid,
             wlcIntf: vlan,
             site: "CRM",
             idf: derived.idf || "WIFI"
@@ -444,8 +463,11 @@ async function run() {
             where: { recordType: "WIRELESS", seenAt: { lt: thirtyDaysAgo } }
         }).catch(() => {});
 
+        const ciscoCount = ciscoResults.reduce((s, r) => s + r.clients.length, 0);
+        const arubaCount = arubaResults.reduce((s, r) => s + r.clients.length, 0);
+        const merakiCount = merakiResult.clients.length;
         const elapsedSec = ((Date.now() - startMs) / 1000).toFixed(1);
-        const msg = `Synced ${allClients.length} wireless clients across ${totalAps} APs (${toInsert.length} new/roamed, ${toTouchIds.length} refreshed) in ${elapsedSec}s.`;
+        const msg = `Synced ${allClients.length} wireless clients (Cisco: ${ciscoCount}, Aruba: ${arubaCount}, Meraki: ${merakiCount}) across ${totalAps} APs (${toInsert.length} new/roamed, ${toTouchIds.length} refreshed) in ${elapsedSec}s.`;
         console.log(`[${now.toISOString()}] [WLC-SYNC] ${msg}`);
 
         await prisma.backgroundJob.upsert({
