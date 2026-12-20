@@ -77,6 +77,25 @@ function getVendorStyle(vendor?: string | null) {
     };
 }
 
+function VendorMetricStrip({ cisco, aruba, meraki }: { cisco: number; aruba: number; meraki: number }) {
+    return (
+        <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between gap-1.5 text-[10px] font-mono">
+            <span className="inline-flex items-center gap-1 text-sky-300" title="Cisco">
+                <span className="w-1.5 h-1.5 rounded-full bg-sky-400 shrink-0" />
+                {cisco.toLocaleString()}
+            </span>
+            <span className="inline-flex items-center gap-1 text-orange-300" title="Aruba">
+                <span className="w-1.5 h-1.5 rounded-full bg-orange-400 shrink-0" />
+                {aruba.toLocaleString()}
+            </span>
+            <span className="inline-flex items-center gap-1 text-emerald-300" title="Meraki">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                {meraki.toLocaleString()}
+            </span>
+        </div>
+    );
+}
+
 export default function WirelessMonitorPage() {
     const [windowParam, setWindowParam] = useState<"live" | "24h" | "7d" | "30d">("24h");
     const [activeTab, setActiveTab] = useState<"aps" | "dark" | "clients">("aps");
@@ -308,6 +327,11 @@ export default function WirelessMonitorPage() {
                     </div>
                     <div className="mt-1.5 text-2xl font-bold text-emerald-300 font-mono">{summary.activeClients.toLocaleString()}</div>
                     <div className="text-[10px] text-slate-500 mt-0.5">Latest sync window</div>
+                    <VendorMetricStrip
+                        cisco={data?.vendorSummary?.cisco?.activeClients || 0}
+                        aruba={data?.vendorSummary?.aruba?.activeClients || 0}
+                        meraki={data?.vendorSummary?.meraki?.activeClients || 0}
+                    />
                 </div>
 
                 <div className="p-4 rounded-2xl bg-slate-900/70 border border-slate-800">
@@ -317,6 +341,11 @@ export default function WirelessMonitorPage() {
                     </div>
                     <div className="mt-1.5 text-2xl font-bold text-white font-mono">{summary.uniqueClientsWindow.toLocaleString()}</div>
                     <div className="text-[10px] text-slate-500 mt-0.5">Distinct wireless MACs</div>
+                    <VendorMetricStrip
+                        cisco={data?.vendorSummary?.cisco?.uniqueClientsWindow || 0}
+                        aruba={data?.vendorSummary?.aruba?.uniqueClientsWindow || 0}
+                        meraki={data?.vendorSummary?.meraki?.uniqueClientsWindow || 0}
+                    />
                 </div>
 
                 <div className="p-4 rounded-2xl bg-slate-900/70 border border-slate-800">
@@ -326,6 +355,11 @@ export default function WirelessMonitorPage() {
                     </div>
                     <div className="mt-1.5 text-2xl font-bold text-cyan-300 font-mono">{summary.activeAps.toLocaleString()}</div>
                     <div className="text-[10px] text-slate-500 mt-0.5">{summary.totalApsKnown.toLocaleString()} known (7d)</div>
+                    <VendorMetricStrip
+                        cisco={data?.vendorSummary?.cisco?.activeAps || 0}
+                        aruba={data?.vendorSummary?.aruba?.activeAps || 0}
+                        meraki={data?.vendorSummary?.meraki?.activeAps || 0}
+                    />
                 </div>
 
                 <div className="p-4 rounded-2xl bg-slate-900/70 border border-slate-800">
@@ -335,6 +369,11 @@ export default function WirelessMonitorPage() {
                     </div>
                     <div className="mt-1.5 text-2xl font-bold text-white font-mono">{summary.controllersCount}</div>
                     <div className="text-[10px] text-slate-500 mt-0.5">Cisco / Aruba / Meraki</div>
+                    <VendorMetricStrip
+                        cisco={data?.vendorSummary?.cisco?.controllersCount || 0}
+                        aruba={data?.vendorSummary?.aruba?.controllersCount || 0}
+                        meraki={data?.vendorSummary?.meraki?.controllersCount || 0}
+                    />
                 </div>
 
                 <div className="p-4 rounded-2xl bg-slate-900/70 border border-slate-800">
@@ -344,6 +383,11 @@ export default function WirelessMonitorPage() {
                     </div>
                     <div className="mt-1.5 text-2xl font-bold text-purple-300 font-mono">{summary.ssidsCount}</div>
                     <div className="text-[10px] text-slate-500 mt-0.5">Across all sites</div>
+                    <VendorMetricStrip
+                        cisco={data?.vendorSummary?.cisco?.ssidsCount || 0}
+                        aruba={data?.vendorSummary?.aruba?.ssidsCount || 0}
+                        meraki={data?.vendorSummary?.meraki?.ssidsCount || 0}
+                    />
                 </div>
 
                 <button
@@ -357,6 +401,11 @@ export default function WirelessMonitorPage() {
                     </div>
                     <div className="mt-1.5 text-2xl font-bold text-amber-300 font-mono">{summary.goneDarkApsCount}</div>
                     <div className="text-[10px] text-slate-400 mt-0.5">Dropped to 0 clients (&gt;2h)</div>
+                    <VendorMetricStrip
+                        cisco={data?.vendorSummary?.cisco?.goneDarkApsCount || 0}
+                        aruba={data?.vendorSummary?.aruba?.goneDarkApsCount || 0}
+                        meraki={data?.vendorSummary?.meraki?.goneDarkApsCount || 0}
+                    />
                 </button>
             </div>
 

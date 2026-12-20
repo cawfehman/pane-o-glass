@@ -120,6 +120,28 @@ export async function GET(request: NextRequest) {
         const windowClientsSet = new Set<string>();
         const activeApsSet = new Set<string>();
 
+        type VendorBucket = "cisco" | "aruba" | "meraki";
+        const toVendorBucket = (v: string): VendorBucket => {
+            const lv = v.toLowerCase();
+            if (lv.includes("meraki")) return "meraki";
+            if (lv.includes("aruba")) return "aruba";
+            return "cisco";
+        };
+        const makeVendorAcc = () => ({
+            activeClients: new Set<string>(),
+            windowClients: new Set<string>(),
+            activeAps: new Set<string>(),
+            totalAps: new Set<string>(),
+            controllers: new Set<string>(),
+            ssids: new Set<string>(),
+            goneDarkAps: 0
+        });
+        const vendorAcc: Record<VendorBucket, ReturnType<typeof makeVendorAcc>> = {
+            cisco: makeVendorAcc(),
+            aruba: makeVendorAcc(),
+            meraki: makeVendorAcc()
+        };
+
         for (const r of rows) {
             const seenMs = new Date(r.seenAt).getTime();
             const inSelectedWindow = seenMs >= windowStart.getTime();
@@ -147,17 +169,26 @@ export async function GET(request: NextRequest) {
                 });
             }
             const apEntry = apMap.get(apName)!;
+            const vBucket = toVendorBucket(vendor);
+            vendorAcc[vBucket].totalAps.add(apName);
             apEntry.recent7dMacs.add(mac);
             if (isActive) {
                 apEntry.activeMacs.add(mac);
                 activeApsSet.add(apName);
+                vendorAcc[vBucket].activeAps.add(apName);
             }
             if (ssid !== "Unknown") apEntry.ssids.add(ssid);
 
             if (!inSelectedWindow) continue;
 
             windowClientsSet.add(mac);
-            if (isActive) activeClientsSet.add(mac);
+            vendorAcc[vBucket].windowClients.add(mac);
+            vendorAcc[vBucket].controllers.add(ctrl);
+            if (ssid !== "Unknown") vendorAcc[vBucket].ssids.add(ssid);
+            if (isActive) {
+                activeClientsSet.add(mac);
+                vendorAcc[vBucket].activeClients.add(mac);
+            }
 
             // Controller rollup
             if (!controllerMap.has(ctrl)) {
@@ -294,6 +325,42 @@ export async function GET(request: NextRequest) {
             );
         }
 
+        for (const ap of apsAll) {
+            if (ap.isGoneDark) {
+                vendorAcc[toVendorBucket(ap.vendor)].goneDarkAps += 1;
+            }
+        }
+
+        const vendorSummary = {
+            cisco: {
+                activeClients: vendorAcc.cisco.activeClients.size,
+                uniqueClientsWindow: vendorAcc.cisco.windowClients.size,
+                activeAps: vendorAcc.cisco.activeAps.size,
+                totalApsKnown: vendorAcc.cisco.totalAps.size,
+                controllersCount: vendorAcc.cisco.controllers.size,
+                ssidsCount: vendorAcc.cisco.ssids.size,
+                goneDarkApsCount: vendorAcc.cisco.goneDarkAps
+            },
+            aruba: {
+                activeClients: vendorAcc.aruba.activeClients.size,
+                uniqueClientsWindow: vendorAcc.aruba.windowClients.size,
+                activeAps: vendorAcc.aruba.activeAps.size,
+                totalApsKnown: vendorAcc.aruba.totalAps.size,
+                controllersCount: vendorAcc.aruba.controllers.size,
+                ssidsCount: vendorAcc.aruba.ssids.size,
+                goneDarkApsCount: vendorAcc.aruba.goneDarkAps
+            },
+            meraki: {
+                activeClients: vendorAcc.meraki.activeClients.size,
+                uniqueClientsWindow: vendorAcc.meraki.windowClients.size,
+                activeAps: vendorAcc.meraki.activeAps.size,
+                totalApsKnown: vendorAcc.meraki.totalAps.size,
+                controllersCount: vendorAcc.meraki.controllers.size,
+                ssidsCount: vendorAcc.meraki.ssids.size,
+                goneDarkApsCount: vendorAcc.meraki.goneDarkAps
+            }
+        };
+
         const totalClients = clients.length;
         const startIdx = (page - 1) * limit;
         const responseClients = isExport ? clients : clients.slice(startIdx, startIdx + limit);
@@ -314,6 +381,7 @@ export async function GET(request: NextRequest) {
                 controllersCount: controllers.length,
                 goneDarkApsCount: goneDarkAps.length
             },
+            vendorSummary,
             controllers,
             ssids,
             sites,
