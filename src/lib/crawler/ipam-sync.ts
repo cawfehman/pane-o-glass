@@ -154,26 +154,30 @@ export function buildSnapshotSubnetCatalog(devices: any[]): {
 
         for (const rt of routes) {
             let net: { cidr: string; networkLong: number; maskBits: number } | null = null;
+            const rawPrefix = String(rt?.prefix || rt?.network || rt?.destination || "").trim();
             const rawCidr = String(rt?.cidr || "").trim();
-            if (rawCidr && rawCidr.includes("/")) {
+            if (rawCidr.startsWith("/") && rawPrefix) {
+                // NetCrawl Route model: prefix = "172.27.32.0", cidr = "/19"
+                const bits = parseInt(rawCidr.slice(1), 10);
+                if (!isNaN(bits) && bits >= 16 && bits <= 30) {
+                    net = computeNetworkCidr(rawPrefix, bits);
+                }
+            } else if (rawCidr && rawCidr.includes("/")) {
                 const [netIp, bitsStr] = rawCidr.split("/");
                 const bits = parseInt(bitsStr, 10);
-                if (!isNaN(bits) && bits >= 16 && bits <= 30) {
+                if (netIp && !isNaN(bits) && bits >= 16 && bits <= 30) {
                     net = computeNetworkCidr(netIp, bits);
                 }
-            } else {
-                const rawPrefix = String(rt?.prefix || rt?.network || rt?.destination || "").trim();
-                if (rawPrefix.includes("/")) {
-                    const [netIp, bitsStr] = rawPrefix.split("/");
-                    const bits = parseInt(bitsStr, 10);
-                    if (!isNaN(bits) && bits >= 16 && bits <= 30) {
-                        net = computeNetworkCidr(netIp, bits);
-                    }
-                } else if (rawPrefix && rt?.netmask) {
-                    const bits = subnetMaskToBits(String(rt.netmask));
-                    if (bits !== null && bits >= 16 && bits <= 30) {
-                        net = computeNetworkCidr(rawPrefix, bits);
-                    }
+            } else if (rawPrefix.includes("/")) {
+                const [netIp, bitsStr] = rawPrefix.split("/");
+                const bits = parseInt(bitsStr, 10);
+                if (netIp && !isNaN(bits) && bits >= 16 && bits <= 30) {
+                    net = computeNetworkCidr(netIp, bits);
+                }
+            } else if (rawPrefix && rt?.netmask) {
+                const bits = subnetMaskToBits(String(rt.netmask));
+                if (bits !== null && bits >= 16 && bits <= 30) {
+                    net = computeNetworkCidr(rawPrefix, bits);
                 }
             }
             if (!net || seenSviCidrs.has(net.cidr) || seenRouteCidrs.has(net.cidr)) continue;
