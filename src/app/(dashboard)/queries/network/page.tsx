@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Activity, Network, Cloud } from "lucide-react";
+import { Activity, Network, Cloud, Wifi } from "lucide-react";
 import { QueryHeader } from "@/components/queries/QueryHeader";
 import { auth } from "@/lib/auth";
 import { hasPermission } from "@/app/actions/permissions";
@@ -84,6 +84,27 @@ export default async function NetworkToolsPage() {
                                 Multi-org Meraki MS/MX/MR cloud telemetry and DHCP pool exhaustion monitoring. Requires Network or Administrator privileges.
                             </p>
                         </div>
+                    )}
+
+                    {(canCrawler || canMeraki) && (
+                        <Link href="/queries/wireless" className="no-underline">
+                            <div className="glass-card h-full cursor-pointer transition-colors duration-200 border border-transparent hover:border-cyan-400">
+                                <div className="flex justify-between items-start mb-4">
+                                    <div className="flex items-center gap-3">
+                                        <div className="bg-cyan-500/10 p-3 rounded-full text-cyan-400">
+                                            <Wifi size={24} />
+                                        </div>
+                                        <h3 className="m-0 text-text-primary">Enterprise Wireless Monitor</h3>
+                                    </div>
+                                    <span className="px-2 py-0.5 rounded text-[0.65rem] font-bold uppercase tracking-wider bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                                        Multi-Vendor
+                                    </span>
+                                </div>
+                                <p className="text-text-muted text-xs leading-relaxed">
+                                    Unified fleet visibility across Cisco 8540/9800 WLCs, CRMC Aruba controllers, and Meraki MR APs — track client load, SSIDs, AP congestion, gone-dark APs, and live RSSI/SNR.
+                                </p>
+                            </div>
+                        </Link>
                     )}
 
                     {canCrawler ? (

@@ -1,0 +1,317 @@
+import { NextRequest, NextResponse } from "next/server";
+import { auth } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { hasPermission } from "@/app/actions/permissions";
+import { fetchWlcClientTelemetry } from "@/lib/wlc";
+
+export const dynamic = "force-dynamic";
+
+function inferVendor(controllerName?: string | null): string {
+    const c = String(controllerName || "").toLowerCase();
+    if (c.includes("aruba")) return "Aruba";
+    if (c.includes("meraki")) return "Meraki";
+    if (c.includes("9800")) return "Cisco 9800";
+    return "Cisco AireOS";
+}
+
+function cleanSsid(accessPort?: string | null): string {
+    const raw = String(accessPort || "").trim();
+    if (!raw) return "Unknown";
+    return raw.replace(/^SSID:\s*/i, "").trim() || "Unknown";
+}
+
+export async function GET(request: NextRequest) {
+    try {
+        const session = await auth();
+        const role = (session?.user as any)?.role || "USER";
+        if (!session?.user || (!(await hasPermission(role, "crawler")) && !(await hasPermission(role, "meraki")))) {
+            return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+        }
+
+        const { searchParams } = new URL(request.url);
+        const liveMac = searchParams.get("liveMac")?.trim();
+
+        // On-demand live SNMP RSSI/SNR/Status probe for a single wireless MAC
+        if (liveMac) {
+            const telemetry = await fetchWlcClientTelemetry(liveMac);
+            return NextResponse.json({ telemetry });
+        }
+
+        const windowParam = (searchParams.get("window") || "24h").toLowerCase(); // live | 24h | 7d | 30d
+        const controllerFilter = searchParams.get("controller")?.trim() || null;
+        const ssidFilter = searchParams.get("ssid")?.trim() || null;
+        const siteFilter = searchParams.get("site")?.trim() || null;
+        const apFilter = searchParams.get("ap")?.trim() || null;
+        const q = (searchParams.get("q") || "").trim().toLowerCase();
+
+        const now = Date.now();
+        const sevenDaysAgo = new Date(now - 7 * 24 * 60 * 60 * 1000);
+        const windowStart = windowParam === "live"
+            ? new Date(now - 90 * 60 * 1000)
+            : windowParam === "24h"
+            ? new Date(now - 24 * 60 * 60 * 1000)
+            : windowParam === "7d"
+            ? sevenDaysAgo
+            : new Date(now - 30 * 24 * 60 * 60 * 1000);
+
+        // Fetch sync job status + sightings
+        let syncJob: any = null;
+        let rows: any[] = [];
+        try {
+            const [job, sightings] = await Promise.all([
+                prisma.backgroundJob.findUnique({ where: { name: "WLC Wireless IP Sync" } }).catch(() => null),
+                prisma.crawlerIpSighting.findMany({
+                    where: {
+                        recordType: "WIRELESS",
+                        seenAt: { gte: windowStart < sevenDaysAgo ? windowStart : sevenDaysAgo }
+                    },
+                    orderBy: { seenAt: "desc" },
+                    take: 35000
+                })
+            ]);
+            syncJob = job;
+            rows = sightings;
+        } catch (err: any) {
+            const msg = String(err?.message || "");
+            if (msg.includes("CrawlerIpSighting") || msg.includes("does not exist")) {
+                return NextResponse.json({ needsSchemaPush: true });
+            }
+            throw err;
+        }
+
+        // Determine "active/latest" cutoff (within 65 min of the most recent sync timestamp)
+        const latestSeenMs = rows.length > 0 ? new Date(rows[0].seenAt).getTime() : now;
+        const activeCutoffMs = latestSeenMs - 65 * 60 * 1000;
+
+        // Rollups
+        const controllerMap = new Map<string, { name: string; vendor: string; activeMacs: Set<string>; windowMacs: Set<string>; aps: Set<string> }>();
+        const ssidMap = new Map<string, { ssid: string; activeMacs: Set<string>; windowMacs: Set<string> }>();
+        const siteMap = new Map<string, { site: string; activeMacs: Set<string>; windowMacs: Set<string>; aps: Set<string> }>();
+        const apMap = new Map<string, {
+            apName: string;
+            controller: string;
+            vendor: string;
+            site: string;
+            idf: string;
+            activeMacs: Set<string>;
+            recent7dMacs: Set<string>;
+            ssids: Set<string>;
+            lastSeen: Date;
+        }>();
+        const clientMap = new Map<string, {
+            ipAddress: string;
+            macAddress: string;
+            apName: string;
+            ssid: string;
+            controller: string;
+            vendor: string;
+            site: string;
+            idf: string;
+            vlan: string;
+            lastSeen: Date;
+            apsSeen: Set<string>;
+            isActive: boolean;
+        }>();
+
+        const activeClientsSet = new Set<string>();
+        const windowClientsSet = new Set<string>();
+        const activeApsSet = new Set<string>();
+
+        for (const r of rows) {
+            const seenMs = new Date(r.seenAt).getTime();
+            const inSelectedWindow = seenMs >= windowStart.getTime();
+            const isActive = seenMs >= activeCutoffMs;
+            const mac = r.macAddress || r.ipAddress;
+            const ctrl = r.gatewaySwitch || "WLC";
+            const vendor = inferVendor(ctrl);
+            const apName = r.accessSwitch || ctrl;
+            const ssid = cleanSsid(r.accessPort);
+            const site = (r.site || "UNK").toUpperCase();
+            const idf = (r.idf || "WIFI").toUpperCase();
+
+            // Always track AP 7-day baseline for Gone-Dark detection
+            if (!apMap.has(apName)) {
+                apMap.set(apName, {
+                    apName,
+                    controller: ctrl,
+                    vendor,
+                    site,
+                    idf,
+                    activeMacs: new Set(),
+                    recent7dMacs: new Set(),
+                    ssids: new Set(),
+                    lastSeen: new Date(r.seenAt)
+                });
+            }
+            const apEntry = apMap.get(apName)!;
+            apEntry.recent7dMacs.add(mac);
+            if (isActive) {
+                apEntry.activeMacs.add(mac);
+                activeApsSet.add(apName);
+            }
+            if (ssid !== "Unknown") apEntry.ssids.add(ssid);
+
+            if (!inSelectedWindow) continue;
+
+            windowClientsSet.add(mac);
+            if (isActive) activeClientsSet.add(mac);
+
+            // Controller rollup
+            if (!controllerMap.has(ctrl)) {
+                controllerMap.set(ctrl, { name: ctrl, vendor, activeMacs: new Set(), windowMacs: new Set(), aps: new Set() });
+            }
+            const cEntry = controllerMap.get(ctrl)!;
+            cEntry.windowMacs.add(mac);
+            if (isActive) cEntry.activeMacs.add(mac);
+            cEntry.aps.add(apName);
+
+            // SSID rollup
+            if (!ssidMap.has(ssid)) {
+                ssidMap.set(ssid, { ssid, activeMacs: new Set(), windowMacs: new Set() });
+            }
+            const sEntry = ssidMap.get(ssid)!;
+            sEntry.windowMacs.add(mac);
+            if (isActive) sEntry.activeMacs.add(mac);
+
+            // Site rollup
+            if (!siteMap.has(site)) {
+                siteMap.set(site, { site, activeMacs: new Set(), windowMacs: new Set(), aps: new Set() });
+            }
+            const stEntry = siteMap.get(site)!;
+            stEntry.windowMacs.add(mac);
+            if (isActive) stEntry.activeMacs.add(mac);
+            stEntry.aps.add(apName);
+
+            // Client rollup (ordered desc, first seen is most recent AP/IP)
+            if (!clientMap.has(mac)) {
+                clientMap.set(mac, {
+                    ipAddress: r.ipAddress,
+                    macAddress: r.macAddress || "—",
+                    apName,
+                    ssid,
+                    controller: ctrl,
+                    vendor,
+                    site,
+                    idf,
+                    vlan: r.vlanId || "WIFI",
+                    lastSeen: new Date(r.seenAt),
+                    apsSeen: new Set([apName]),
+                    isActive
+                });
+            } else {
+                const cl = clientMap.get(mac)!;
+                cl.apsSeen.add(apName);
+                if (isActive) cl.isActive = true;
+            }
+        }
+
+        const controllers = Array.from(controllerMap.values())
+            .map(c => ({
+                name: c.name,
+                vendor: c.vendor,
+                activeClients: c.activeMacs.size,
+                windowClients: c.windowMacs.size,
+                apCount: c.aps.size
+            }))
+            .sort((a, b) => b.activeClients - a.activeClients);
+
+        const ssids = Array.from(ssidMap.values())
+            .map(s => ({
+                ssid: s.ssid,
+                activeClients: s.activeMacs.size,
+                windowClients: s.windowMacs.size
+            }))
+            .sort((a, b) => b.activeClients - a.activeClients || b.windowClients - a.windowClients);
+
+        const sites = Array.from(siteMap.values())
+            .map(s => ({
+                site: s.site,
+                apCount: s.aps.size,
+                activeClients: s.activeMacs.size,
+                windowClients: s.windowMacs.size
+            }))
+            .sort((a, b) => b.activeClients - a.activeClients || b.windowClients - a.windowClients);
+
+        const apsAll = Array.from(apMap.values()).map(a => ({
+            apName: a.apName,
+            controller: a.controller,
+            vendor: a.vendor,
+            site: a.site,
+            idf: a.idf,
+            activeClients: a.activeMacs.size,
+            recent7dClients: a.recent7dMacs.size,
+            ssids: Array.from(a.ssids),
+            lastSeen: a.lastSeen.toISOString(),
+            isGoneDark: a.activeMacs.size === 0 && a.recent7dMacs.size >= 3 && (latestSeenMs - a.lastSeen.getTime()) > 2 * 60 * 60 * 1000
+        }));
+
+        const busiestAps = [...apsAll]
+            .filter(a => (!controllerFilter || a.controller === controllerFilter) && (!siteFilter || a.site === siteFilter))
+            .sort((a, b) => b.activeClients - a.activeClients || b.recent7dClients - a.recent7dClients)
+            .slice(0, 100);
+
+        const goneDarkAps = apsAll
+            .filter(a => a.isGoneDark && (!controllerFilter || a.controller === controllerFilter) && (!siteFilter || a.site === siteFilter))
+            .sort((a, b) => b.recent7dClients - a.recent7dClients)
+            .slice(0, 100);
+
+        let clients = Array.from(clientMap.values()).map(cl => ({
+            ipAddress: cl.ipAddress,
+            macAddress: cl.macAddress,
+            apName: cl.apName,
+            ssid: cl.ssid,
+            controller: cl.controller,
+            vendor: cl.vendor,
+            site: cl.site,
+            idf: cl.idf,
+            vlan: cl.vlan,
+            lastSeen: cl.lastSeen.toISOString(),
+            roamCount: cl.apsSeen.size,
+            isActive: cl.isActive
+        }));
+
+        if (controllerFilter) clients = clients.filter(c => c.controller === controllerFilter);
+        if (ssidFilter) clients = clients.filter(c => c.ssid === ssidFilter);
+        if (siteFilter) clients = clients.filter(c => c.site === siteFilter);
+        if (apFilter) clients = clients.filter(c => c.apName === apFilter);
+        if (q) {
+            const cleanMac = q.replace(/[^a-f0-9]/g, "");
+            clients = clients.filter(c =>
+                c.ipAddress.toLowerCase().includes(q) ||
+                c.macAddress.toLowerCase().includes(q) ||
+                (cleanMac.length >= 4 && c.macAddress.replace(/:/g, "").includes(cleanMac)) ||
+                c.apName.toLowerCase().includes(q) ||
+                c.ssid.toLowerCase().includes(q) ||
+                c.site.toLowerCase().includes(q) ||
+                c.controller.toLowerCase().includes(q)
+            );
+        }
+
+        return NextResponse.json({
+            needsSchemaPush: false,
+            syncJob: syncJob ? {
+                lastRun: syncJob.lastRun,
+                status: syncJob.status,
+                message: syncJob.message
+            } : null,
+            summary: {
+                activeClients: activeClientsSet.size,
+                uniqueClientsWindow: windowClientsSet.size,
+                activeAps: activeApsSet.size,
+                totalApsKnown: apMap.size,
+                ssidsCount: ssids.length,
+                controllersCount: controllers.length,
+                goneDarkApsCount: goneDarkAps.length
+            },
+            controllers,
+            ssids,
+            sites,
+            busiestAps,
+            goneDarkAps,
+            clients: clients.slice(0, 1500)
+        });
+    } catch (err: any) {
+        console.error("[WIRELESS-MONITOR] Error:", err);
+        return NextResponse.json({ error: err.message || "Failed to load wireless telemetry" }, { status: 500 });
+    }
+}

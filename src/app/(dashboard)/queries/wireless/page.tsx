@@ -1,0 +1,652 @@
+"use client";
+
+import React, { useState, useEffect, useCallback, useMemo } from "react";
+import {
+    Wifi,
+    Radio,
+    Building2,
+    Server,
+    AlertTriangle,
+    Search,
+    X,
+    RefreshCw,
+    Download,
+    Activity,
+    Signal,
+    Clock,
+    Loader2,
+    CheckCircle2
+} from "lucide-react";
+import { PaginationControls } from "@/components/common/PaginationControls";
+
+function formatTime(iso?: string | null) {
+    if (!iso) return "—";
+    try {
+        return new Date(iso).toLocaleString("en-US", {
+            month: "short",
+            day: "numeric",
+            hour: "2-digit",
+            minute: "2-digit"
+        });
+    } catch {
+        return iso;
+    }
+}
+
+function downloadCsv(filename: string, headers: string[], rows: Array<Array<string | number>>) {
+    const esc = (v: string | number) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const csv = [headers.map(esc).join(","), ...rows.map(r => r.map(esc).join(","))].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+}
+
+export default function WirelessMonitorPage() {
+    const [windowParam, setWindowParam] = useState<"live" | "24h" | "7d" | "30d">("24h");
+    const [activeTab, setActiveTab] = useState<"aps" | "dark" | "clients">("aps");
+    const [controllerFilter, setControllerFilter] = useState<string | null>(null);
+    const [ssidFilter, setSsidFilter] = useState<string | null>(null);
+    const [siteFilter, setSiteFilter] = useState<string | null>(null);
+    const [apFilter, setApFilter] = useState<string | null>(null);
+    const [searchInput, setSearchInput] = useState("");
+    const [searchQuery, setSearchQuery] = useState("");
+
+    const [loading, setLoading] = useState(true);
+    const [error, setError] = useState<string | null>(null);
+    const [data, setData] = useState<any>(null);
+    const [page, setPage] = useState(1);
+    const [limit, setLimit] = useState(25);
+
+    // Live SNMP Signal Probe Modal
+    const [liveProbeMac, setLiveProbeMac] = useState<string | null>(null);
+    const [liveProbeLoading, setLiveProbeLoading] = useState(false);
+    const [liveProbeResult, setLiveProbeResult] = useState<any>(null);
+
+    useEffect(() => {
+        const t = setTimeout(() => {
+            setSearchQuery(searchInput.trim());
+            setPage(1);
+        }, 250);
+        return () => clearTimeout(t);
+    }, [searchInput]);
+
+    const fetchTelemetry = useCallback(async () => {
+        setLoading(true);
+        setError(null);
+        try {
+            const params = new URLSearchParams({ window: windowParam });
+            if (controllerFilter) params.set("controller", controllerFilter);
+            if (ssidFilter) params.set("ssid", ssidFilter);
+            if (siteFilter) params.set("site", siteFilter);
+            if (apFilter) params.set("ap", apFilter);
+            if (searchQuery) params.set("q", searchQuery);
+
+            const res = await fetch(`/api/wireless/monitor?${params.toString()}`);
+            const json = await res.json();
+            if (!res.ok) throw new Error(json.error || "Failed to load wireless telemetry");
+            setData(json);
+        } catch (err: any) {
+            setError(err.message || "Failed to load wireless telemetry");
+        } finally {
+            setLoading(false);
+        }
+    }, [windowParam, controllerFilter, ssidFilter, siteFilter, apFilter, searchQuery]);
+
+    useEffect(() => {
+        fetchTelemetry();
+    }, [fetchTelemetry]);
+
+    const handleLiveProbe = async (mac: string) => {
+        setLiveProbeMac(mac);
+        setLiveProbeLoading(true);
+        setLiveProbeResult(null);
+        try {
+            const res = await fetch(`/api/wireless/monitor?liveMac=${encodeURIComponent(mac)}`);
+            const json = await res.json();
+            setLiveProbeResult(json.telemetry || { found: false });
+        } catch {
+            setLiveProbeResult({ found: false });
+        } finally {
+            setLiveProbeLoading(false);
+        }
+    };
+
+    const clients = data?.clients || [];
+    const paginatedClients = useMemo(() => {
+        const start = (page - 1) * limit;
+        return clients.slice(start, start + limit);
+    }, [clients, page, limit]);
+
+    const summary = data?.summary || {
+        activeClients: 0,
+        uniqueClientsWindow: 0,
+        activeAps: 0,
+        totalApsKnown: 0,
+        ssidsCount: 0,
+        controllersCount: 0,
+        goneDarkApsCount: 0
+    };
+
+    const hasFilters = Boolean(controllerFilter || ssidFilter || siteFilter || apFilter);
+
+    const handleExportCsv = () => {
+        const stamp = new Date().toISOString().slice(0, 10);
+        if (activeTab === "clients") {
+            downloadCsv(
+                `wireless_clients_${stamp}.csv`,
+                ["IP Address", "MAC Address", "AP Name", "SSID", "Controller", "Vendor", "Site", "Floor/IDF", "VLAN", "APs Roamed", "Last Seen"],
+                clients.map((c: any) => [
+                    c.ipAddress, c.macAddress, c.apName, c.ssid, c.controller, c.vendor, c.site, c.idf, c.vlan, c.roamCount, c.lastSeen
+                ])
+            );
+        } else {
+            const list = activeTab === "dark" ? (data?.goneDarkAps || []) : (data?.busiestAps || []);
+            downloadCsv(
+                `wireless_aps_${activeTab}_${stamp}.csv`,
+                ["AP Name", "Controller", "Vendor", "Site", "Floor/IDF", "Active Clients", "7d Unique Clients", "SSIDs", "Last Seen"],
+                list.map((a: any) => [
+                    a.apName, a.controller, a.vendor, a.site, a.idf, a.activeClients, a.recent7dClients, (a.ssids || []).join("; "), a.lastSeen
+                ])
+            );
+        }
+    };
+
+    return (
+        <div className="p-4 lg:p-6 space-y-5 max-w-[1680px] mx-auto">
+            {/* Page Header */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-slate-900/70 border border-slate-800 rounded-2xl p-4 shadow-xl">
+                <div className="flex items-center gap-3">
+                    <div className="p-3 rounded-2xl bg-sky-500/10 border border-sky-500/30 text-sky-400 shrink-0">
+                        <Wifi className="w-6 h-6" />
+                    </div>
+                    <div>
+                        <h1 className="text-lg font-bold text-white tracking-tight flex items-center gap-2 flex-wrap">
+                            Enterprise Wireless Monitor
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-sky-500/10 text-sky-300 border border-sky-500/30">
+                                Cisco 8540 • Aruba • Meraki
+                            </span>
+                        </h1>
+                        <p className="text-xs text-slate-400">
+                            Multi-vendor wireless fleet health, AP congestion, gone-dark AP watch, and 30-day client roaming telemetry.
+                            {data?.syncJob?.lastRun && (
+                                <span className="ml-2 text-emerald-400 font-mono">
+                                    • Last Sync: {formatTime(data.syncJob.lastRun)}
+                                </span>
+                            )}
+                        </p>
+                    </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center bg-slate-950 p-0.5 rounded-xl border border-slate-800 text-xs">
+                        {(["live", "24h", "7d", "30d"] as const).map(w => (
+                            <button
+                                key={w}
+                                type="button"
+                                onClick={() => { setWindowParam(w); setPage(1); }}
+                                className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer ${
+                                    windowParam === w ? "bg-sky-600 text-white" : "text-slate-400 hover:text-white"
+                                }`}
+                            >
+                                {w === "live" ? "Live" : w.toUpperCase()}
+                            </button>
+                        ))}
+                    </div>
+
+                    <button
+                        type="button"
+                        onClick={handleExportCsv}
+                        className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 flex items-center gap-1.5 cursor-pointer"
+                    >
+                        <Download className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Export CSV</span>
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={fetchTelemetry}
+                        className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+                        title="Refresh wireless data"
+                    >
+                        <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin text-sky-400" : ""}`} />
+                    </button>
+                </div>
+            </div>
+
+            {error && (
+                <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-800 text-xs text-rose-300">{error}</div>
+            )}
+
+            {/* Empty State if first sync hasn't run yet */}
+            {!loading && summary.totalApsKnown === 0 && (
+                <div className="p-8 rounded-2xl bg-slate-900/60 border border-slate-800 text-center space-y-2">
+                    <Radio className="w-10 h-10 text-sky-400 mx-auto" />
+                    <h2 className="text-sm font-bold text-white">No Wireless Telemetry Synced Yet</h2>
+                    <p className="text-xs text-slate-400 max-w-lg mx-auto">
+                        Run <code className="px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 font-mono">node /opt/linux-dash/dist-scripts/cron/sync-wlc-clients.js</code> on <code className="text-slate-300">infosecutil02</code> (and add it to <code className="text-slate-300">crontab -e</code> every 30 minutes) to populate Cisco 8540, Aruba, and Meraki wireless telemetry.
+                    </p>
+                </div>
+            )}
+
+            {/* 6 Fleet KPI Cards */}
+            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+                <div className="p-4 rounded-2xl bg-slate-900/70 border border-slate-800">
+                    <div className="text-[11px] font-semibold text-slate-400 flex items-center justify-between">
+                        <span>Active Clients</span>
+                        <Wifi className="w-4 h-4 text-emerald-400" />
+                    </div>
+                    <div className="mt-1.5 text-2xl font-bold text-emerald-300 font-mono">{summary.activeClients.toLocaleString()}</div>
+                    <div className="text-[10px] text-slate-500 mt-0.5">Latest sync window</div>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-slate-900/70 border border-slate-800">
+                    <div className="text-[11px] font-semibold text-slate-400 flex items-center justify-between">
+                        <span>Unique Clients ({windowParam.toUpperCase()})</span>
+                        <Activity className="w-4 h-4 text-sky-400" />
+                    </div>
+                    <div className="mt-1.5 text-2xl font-bold text-white font-mono">{summary.uniqueClientsWindow.toLocaleString()}</div>
+                    <div className="text-[10px] text-slate-500 mt-0.5">Distinct wireless MACs</div>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-slate-900/70 border border-slate-800">
+                    <div className="text-[11px] font-semibold text-slate-400 flex items-center justify-between">
+                        <span>Active APs</span>
+                        <Radio className="w-4 h-4 text-cyan-400" />
+                    </div>
+                    <div className="mt-1.5 text-2xl font-bold text-cyan-300 font-mono">{summary.activeAps.toLocaleString()}</div>
+                    <div className="text-[10px] text-slate-500 mt-0.5">{summary.totalApsKnown.toLocaleString()} known (7d)</div>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-slate-900/70 border border-slate-800">
+                    <div className="text-[11px] font-semibold text-slate-400 flex items-center justify-between">
+                        <span>Controllers</span>
+                        <Server className="w-4 h-4 text-blue-400" />
+                    </div>
+                    <div className="mt-1.5 text-2xl font-bold text-white font-mono">{summary.controllersCount}</div>
+                    <div className="text-[10px] text-slate-500 mt-0.5">Cisco / Aruba / Meraki</div>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-slate-900/70 border border-slate-800">
+                    <div className="text-[11px] font-semibold text-slate-400 flex items-center justify-between">
+                        <span>Active SSIDs</span>
+                        <Signal className="w-4 h-4 text-purple-400" />
+                    </div>
+                    <div className="mt-1.5 text-2xl font-bold text-purple-300 font-mono">{summary.ssidsCount}</div>
+                    <div className="text-[10px] text-slate-500 mt-0.5">Across all sites</div>
+                </div>
+
+                <button
+                    type="button"
+                    onClick={() => setActiveTab("dark")}
+                    className="text-left p-4 rounded-2xl bg-slate-900/70 hover:bg-amber-950/30 border border-amber-800/50 transition cursor-pointer"
+                >
+                    <div className="text-[11px] font-semibold text-amber-300 flex items-center justify-between">
+                        <span>Gone-Dark APs</span>
+                        <AlertTriangle className="w-4 h-4 text-amber-400" />
+                    </div>
+                    <div className="mt-1.5 text-2xl font-bold text-amber-300 font-mono">{summary.goneDarkApsCount}</div>
+                    <div className="text-[10px] text-slate-400 mt-0.5">Dropped to 0 clients (&gt;2h)</div>
+                </button>
+            </div>
+
+            {/* Controllers + SSIDs + Site Load (3-column summary) */}
+            {summary.totalApsKnown > 0 && (
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                    {/* Controllers */}
+                    <div className="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-2.5">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+                            <Server className="w-4 h-4 text-blue-400" />
+                            Wireless Controllers
+                        </h3>
+                        <div className="space-y-2 max-h-56 overflow-y-auto custom-scrollbar pr-1">
+                            {(data?.controllers || []).map((c: any) => {
+                                const isSel = controllerFilter === c.name;
+                                return (
+                                    <button
+                                        key={c.name}
+                                        type="button"
+                                        onClick={() => setControllerFilter(isSel ? null : c.name)}
+                                        className={`w-full text-left p-2.5 rounded-xl border transition cursor-pointer flex items-center justify-between gap-2 ${
+                                            isSel ? "bg-blue-950/60 border-blue-500" : "bg-slate-950/70 border-slate-800 hover:border-slate-700"
+                                        }`}
+                                    >
+                                        <div className="min-w-0">
+                                            <div className="text-xs font-mono font-bold text-white truncate">{c.name}</div>
+                                            <div className="text-[10px] text-slate-400">{c.vendor} • {c.apCount} APs</div>
+                                        </div>
+                                        <div className="text-right font-mono shrink-0">
+                                            <div className="text-sm font-bold text-emerald-400">{c.activeClients.toLocaleString()}</div>
+                                            <div className="text-[10px] text-slate-500">{c.windowClients.toLocaleString()} ({windowParam})</div>
+                                        </div>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+
+                    {/* SSID Breakdown */}
+                    <div className="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-2.5">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+                            <Signal className="w-4 h-4 text-purple-400" />
+                            SSID Distribution
+                        </h3>
+                        <div className="space-y-2 max-h-56 overflow-y-auto custom-scrollbar pr-1">
+                            {(data?.ssids || []).map((s: any) => {
+                                const pct = summary.activeClients > 0 ? Math.round((s.activeClients / summary.activeClients) * 100) : 0;
+                                const isSel = ssidFilter === s.ssid;
+                                return (
+                                    <button
+                                        key={s.ssid}
+                                        type="button"
+                                        onClick={() => { setSsidFilter(isSel ? null : s.ssid); setActiveTab("clients"); setPage(1); }}
+                                        className={`w-full text-left p-2 rounded-xl border transition cursor-pointer ${
+                                            isSel ? "bg-purple-950/60 border-purple-500" : "bg-slate-950/70 border-slate-800 hover:border-slate-700"
+                                        }`}
+                                    >
+                                        <div className="flex items-center justify-between text-xs font-mono">
+                                            <span className="font-semibold text-slate-200 truncate">{s.ssid}</span>
+                                            <span className="text-slate-400 shrink-0"><strong className="text-white">{s.activeClients.toLocaleString()}</strong> ({pct}%)</span>
+                                        </div>
+                                        <div className="mt-1.5 w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                                            <div className="h-full bg-purple-500 rounded-full" style={{ width: `${Math.max(pct, 2)}%` }} />
+                                        </div>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+
+                    {/* Site / Building Distribution */}
+                    <div className="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-2.5">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+                            <Building2 className="w-4 h-4 text-cyan-400" />
+                            Load by Site / Building
+                        </h3>
+                        <div className="space-y-2 max-h-56 overflow-y-auto custom-scrollbar pr-1">
+                            {(data?.sites || []).slice(0, 25).map((st: any) => {
+                                const pct = summary.activeClients > 0 ? Math.round((st.activeClients / summary.activeClients) * 100) : 0;
+                                const isSel = siteFilter === st.site;
+                                return (
+                                    <button
+                                        key={st.site}
+                                        type="button"
+                                        onClick={() => { setSiteFilter(isSel ? null : st.site); setPage(1); }}
+                                        className={`w-full text-left p-2 rounded-xl border transition cursor-pointer ${
+                                            isSel ? "bg-cyan-950/60 border-cyan-500" : "bg-slate-950/70 border-slate-800 hover:border-slate-700"
+                                        }`}
+                                    >
+                                        <div className="flex items-center justify-between text-xs font-mono">
+                                            <span className="font-bold text-slate-100">{st.site} <span className="text-slate-500 font-normal">({st.apCount} APs)</span></span>
+                                            <span className="text-cyan-300 font-bold">{st.activeClients.toLocaleString()}</span>
+                                        </div>
+                                        <div className="mt-1.5 w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                                            <div className="h-full bg-cyan-500 rounded-full" style={{ width: `${Math.max(pct, 2)}%` }} />
+                                        </div>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Main Detail Tables */}
+            <div className="rounded-2xl bg-slate-900/70 border border-slate-800 overflow-hidden shadow-xl">
+                <div className="p-3.5 border-b border-slate-800 bg-slate-950/80 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                            type="button"
+                            onClick={() => setActiveTab("aps")}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                                activeTab === "aps" ? "bg-sky-600 text-white" : "bg-slate-900 text-slate-400 hover:text-white border border-slate-800"
+                            }`}
+                        >
+                            AP Congestion ({data?.busiestAps?.length || 0})
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setActiveTab("dark")}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                                activeTab === "dark" ? "bg-amber-600 text-white" : "bg-slate-900 text-slate-400 hover:text-white border border-slate-800"
+                            }`}
+                        >
+                            Gone-Dark AP Watch ({data?.goneDarkAps?.length || 0})
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setActiveTab("clients")}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                                activeTab === "clients" ? "bg-blue-600 text-white" : "bg-slate-900 text-slate-400 hover:text-white border border-slate-800"
+                            }`}
+                        >
+                            Wireless Clients ({clients.length})
+                        </button>
+
+                        {hasFilters && (
+                            <div className="flex items-center gap-1.5 flex-wrap ml-1">
+                                {controllerFilter && (
+                                    <span className="px-2 py-0.5 rounded-full bg-blue-950 text-blue-300 border border-blue-700 text-[11px] font-mono flex items-center gap-1">
+                                        {controllerFilter}
+                                        <button type="button" onClick={() => setControllerFilter(null)} className="cursor-pointer"><X className="w-3 h-3" /></button>
+                                    </span>
+                                )}
+                                {ssidFilter && (
+                                    <span className="px-2 py-0.5 rounded-full bg-purple-950 text-purple-300 border border-purple-700 text-[11px] font-mono flex items-center gap-1">
+                                        SSID: {ssidFilter}
+                                        <button type="button" onClick={() => setSsidFilter(null)} className="cursor-pointer"><X className="w-3 h-3" /></button>
+                                    </span>
+                                )}
+                                {siteFilter && (
+                                    <span className="px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-700 text-[11px] font-mono flex items-center gap-1">
+                                        Site: {siteFilter}
+                                        <button type="button" onClick={() => setSiteFilter(null)} className="cursor-pointer"><X className="w-3 h-3" /></button>
+                                    </span>
+                                )}
+                                {apFilter && (
+                                    <span className="px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-700 text-[11px] font-mono flex items-center gap-1">
+                                        AP: {apFilter}
+                                        <button type="button" onClick={() => setApFilter(null)} className="cursor-pointer"><X className="w-3 h-3" /></button>
+                                    </span>
+                                )}
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="relative w-full md:w-72">
+                        <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none" />
+                        <input
+                            type="text"
+                            value={searchInput}
+                            onChange={(e) => { setSearchInput(e.target.value); if (activeTab !== "clients") setActiveTab("clients"); }}
+                            placeholder="Search IP, MAC, AP name, SSID, site..."
+                            className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-9 pr-7 py-1.5 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-sky-500"
+                            style={{ paddingLeft: "2.25rem" }}
+                        />
+                        {searchInput && (
+                            <button type="button" onClick={() => setSearchInput("")} className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 cursor-pointer">
+                                <X className="w-3.5 h-3.5" />
+                            </button>
+                        )}
+                    </div>
+                </div>
+
+                {loading ? (
+                    <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-slate-400">
+                        <Loader2 className="w-6 h-6 animate-spin text-sky-400" />
+                        <span>Loading wireless telemetry...</span>
+                    </div>
+                ) : activeTab === "aps" || activeTab === "dark" ? (
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse text-xs">
+                            <thead className="bg-slate-950/90 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
+                                <tr>
+                                    <th className="py-2.5 px-4">Access Point</th>
+                                    <th className="py-2.5 px-3">Site / Floor</th>
+                                    <th className="py-2.5 px-3">Controller</th>
+                                    <th className="py-2.5 px-3">SSIDs Observed</th>
+                                    <th className="py-2.5 px-3 text-right">Active Clients</th>
+                                    <th className="py-2.5 px-3 text-right">7d Unique</th>
+                                    <th className="py-2.5 px-4 text-right">Last Seen</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800/70 font-mono">
+                                {(activeTab === "dark" ? (data?.goneDarkAps || []) : (data?.busiestAps || [])).map((ap: any) => (
+                                    <tr
+                                        key={ap.apName}
+                                        onClick={() => { setApFilter(ap.apName); setActiveTab("clients"); setPage(1); }}
+                                        className="hover:bg-slate-800/50 transition cursor-pointer"
+                                    >
+                                        <td className="py-2.5 px-4 font-bold text-white">{ap.apName}</td>
+                                        <td className="py-2.5 px-3 text-slate-300">{ap.site} <span className="text-slate-500">/ {ap.idf}</span></td>
+                                        <td className="py-2.5 px-3 text-slate-400">{ap.controller}</td>
+                                        <td className="py-2.5 px-3 text-slate-400 max-w-[240px] truncate">{(ap.ssids || []).join(", ") || "—"}</td>
+                                        <td className="py-2.5 px-3 text-right">
+                                            <span className={`px-2 py-0.5 rounded-full font-bold ${
+                                                ap.activeClients >= 50
+                                                    ? "bg-rose-950 text-rose-300 border border-rose-700"
+                                                    : ap.activeClients >= 30
+                                                    ? "bg-amber-950 text-amber-300 border border-amber-700"
+                                                    : ap.activeClients === 0
+                                                    ? "bg-slate-800 text-slate-400"
+                                                    : "bg-emerald-950/70 text-emerald-300 border border-emerald-800/60"
+                                            }`}>
+                                                {ap.activeClients}
+                                            </span>
+                                        </td>
+                                        <td className="py-2.5 px-3 text-right text-slate-300">{ap.recent7dClients}</td>
+                                        <td className="py-2.5 px-4 text-right text-slate-400">{formatTime(ap.lastSeen)}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                ) : (
+                    <>
+                        {clients.length > 0 && (
+                            <div className="px-4 py-2 bg-slate-950/60 border-b border-slate-800">
+                                <PaginationControls
+                                    totalRecords={clients.length}
+                                    page={page}
+                                    limit={limit}
+                                    limitOptions={[25, 50, 100]}
+                                    onPageChange={setPage}
+                                    onLimitChange={(l) => { setLimit(l); setPage(1); }}
+                                    showLimitSelector={true}
+                                />
+                            </div>
+                        )}
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left border-collapse text-xs">
+                                <thead className="bg-slate-950/90 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
+                                    <tr>
+                                        <th className="py-2.5 px-4">Client IP / MAC</th>
+                                        <th className="py-2.5 px-3">Access Point</th>
+                                        <th className="py-2.5 px-3">SSID / VLAN</th>
+                                        <th className="py-2.5 px-3">Site / Floor</th>
+                                        <th className="py-2.5 px-3">Controller</th>
+                                        <th className="py-2.5 px-3">Last Seen</th>
+                                        <th className="py-2.5 px-4 text-right">Live Signal</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-800/70 font-mono">
+                                    {paginatedClients.map((cl: any) => (
+                                        <tr key={`${cl.macAddress}-${cl.ipAddress}`} className="hover:bg-slate-800/40 transition">
+                                            <td className="py-2.5 px-4">
+                                                <div className="flex items-center gap-1.5">
+                                                    <span className={`w-2 h-2 rounded-full ${cl.isActive ? "bg-emerald-400" : "bg-slate-600"}`} />
+                                                    <span className="font-bold text-white">{cl.ipAddress}</span>
+                                                </div>
+                                                <div className="text-[10px] text-slate-400 mt-0.5">{cl.macAddress}</div>
+                                            </td>
+                                            <td className="py-2.5 px-3">
+                                                <div className="text-sky-300 font-semibold">{cl.apName}</div>
+                                                {cl.roamCount > 1 && (
+                                                    <div className="text-[10px] text-purple-300">Roamed {cl.roamCount} APs</div>
+                                                )}
+                                            </td>
+                                            <td className="py-2.5 px-3">
+                                                <div className="text-slate-200">{cl.ssid}</div>
+                                                <div className="text-[10px] text-slate-500">{cl.vlan}</div>
+                                            </td>
+                                            <td className="py-2.5 px-3 text-slate-300">{cl.site} <span className="text-slate-500">/ {cl.idf}</span></td>
+                                            <td className="py-2.5 px-3 text-slate-400">{cl.controller}</td>
+                                            <td className="py-2.5 px-3 text-slate-400">{formatTime(cl.lastSeen)}</td>
+                                            <td className="py-2.5 px-4 text-right font-sans">
+                                                {cl.vendor === "Cisco AireOS" && cl.macAddress && cl.macAddress !== "—" ? (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleLiveProbe(cl.macAddress)}
+                                                        className="px-2 py-1 rounded-lg bg-sky-950/70 hover:bg-sky-900/80 text-sky-300 border border-sky-700/60 text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1"
+                                                    >
+                                                        <Signal className="w-3 h-3" />
+                                                        <span>Check RSSI</span>
+                                                    </button>
+                                                ) : (
+                                                    <span className="text-[10px] text-slate-600">{cl.vendor}</span>
+                                                )}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </>
+                )}
+            </div>
+
+            {/* Live SNMP RSSI / Signal Modal */}
+            {liveProbeMac && (
+                <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+                    <div className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl p-5 space-y-4">
+                        <div className="flex items-start justify-between gap-2">
+                            <div>
+                                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                                    <Signal className="w-4 h-4 text-sky-400" />
+                                    Live WLC SNMP Telemetry
+                                </h3>
+                                <p className="text-xs font-mono text-slate-400 mt-0.5">{liveProbeMac}</p>
+                            </div>
+                            <button type="button" onClick={() => setLiveProbeMac(null)} className="p-1 text-slate-400 hover:text-white cursor-pointer">
+                                <X className="w-4 h-4" />
+                            </button>
+                        </div>
+
+                        {liveProbeLoading ? (
+                            <div className="py-8 flex flex-col items-center gap-2 text-xs text-slate-400">
+                                <Loader2 className="w-6 h-6 animate-spin text-sky-400" />
+                                <span>Querying WLC via live SNMP...</span>
+                            </div>
+                        ) : liveProbeResult?.found ? (
+                            <div className="grid grid-cols-2 gap-2.5 text-xs font-mono">
+                                <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+                                    <div className="text-[10px] text-slate-500">Status</div>
+                                    <div className="text-emerald-400 font-bold">{liveProbeResult.status || "Associated"}</div>
+                                </div>
+                                <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+                                    <div className="text-[10px] text-slate-500">Signal (RSSI / SNR)</div>
+                                    <div className="text-sky-300 font-bold">
+                                        {liveProbeResult.rssi !== undefined ? `${liveProbeResult.rssi} dBm` : "—"}
+                                        {liveProbeResult.snr !== undefined ? ` / ${liveProbeResult.snr} dB` : ""}
+                                    </div>
+                                </div>
+                                <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 col-span-2">
+                                    <div className="text-[10px] text-slate-500">Associated AP &amp; Controller</div>
+                                    <div className="text-white font-bold">{liveProbeResult.apName || "—"}</div>
+                                    <div className="text-[11px] text-slate-400">{liveProbeResult.wlcName} • SSID: {liveProbeResult.ssid || "—"}</div>
+                                </div>
+                            </div>
+                        ) : (
+                            <div className="py-6 text-center text-xs text-slate-400">
+                                Client is not currently associated on Cisco 8540 WLCs (may have disconnected or roamed).
+                            </div>
+                        )}
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+}

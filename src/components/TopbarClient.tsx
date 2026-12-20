@@ -17,6 +17,7 @@ export default function TopbarClient({ userName }: { userName: string }) {
         if (path === "/queries") return "System Tools";
         if (path.startsWith("/queries/firewall")) return "Forensics / Cisco Firewalls";
         if (path.startsWith("/queries/meraki")) return "Network Tools / Cisco Meraki";
+        if (path.startsWith("/queries/wireless")) return "Network Tools / Enterprise Wireless";
         if (path.startsWith("/queries/account-lockout")) return "Forensics / Account Lockout Investigator";
         if (path.startsWith("/queries/ise")) return "Forensics / Cisco ISE";
         if (path.startsWith("/queries/vpn")) return "Forensics / VPN Troubleshooting";
