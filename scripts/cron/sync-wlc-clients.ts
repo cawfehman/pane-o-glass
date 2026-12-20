@@ -83,7 +83,8 @@ async function snmpWalkOid(ip: string, community: string, oid: string): Promise<
         }
         return results;
     } catch (err: any) {
-        console.warn(`[WLC-SYNC] Walk failed for ${ip} (${oid}): ${err?.message || err}`);
+        const safeMsg = String(err?.stderr || err?.message || err).replace(/-c\s+\S+/g, "-c [REDACTED]").trim();
+        console.warn(`[WLC-SYNC] Walk failed for ${ip} (${oid}): ${safeMsg}`);
         return [];
     }
 }
