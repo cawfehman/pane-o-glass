@@ -153,22 +153,38 @@ export function buildSnapshotSubnetCatalog(devices: any[]): {
         const routes = parseJsonField<any[]>(dev.routes, []);
 
         for (const rt of routes) {
-            const rawPrefix = String(rt?.prefix || rt?.network || rt?.destination || "").trim();
-            if (!rawPrefix || !rawPrefix.includes("/")) continue;
-            const [netIp, bitsStr] = rawPrefix.split("/");
-            const bits = parseInt(bitsStr, 10);
-            // Ignore default routes (< /12 summaries) and /31-/32 host routes
-            if (isNaN(bits) || bits < 16 || bits > 30) continue;
-            const net = computeNetworkCidr(netIp, bits);
+            let net: { cidr: string; networkLong: number; maskBits: number } | null = null;
+            const rawCidr = String(rt?.cidr || "").trim();
+            if (rawCidr && rawCidr.includes("/")) {
+                const [netIp, bitsStr] = rawCidr.split("/");
+                const bits = parseInt(bitsStr, 10);
+                if (!isNaN(bits) && bits >= 16 && bits <= 30) {
+                    net = computeNetworkCidr(netIp, bits);
+                }
+            } else {
+                const rawPrefix = String(rt?.prefix || rt?.network || rt?.destination || "").trim();
+                if (rawPrefix.includes("/")) {
+                    const [netIp, bitsStr] = rawPrefix.split("/");
+                    const bits = parseInt(bitsStr, 10);
+                    if (!isNaN(bits) && bits >= 16 && bits <= 30) {
+                        net = computeNetworkCidr(netIp, bits);
+                    }
+                } else if (rawPrefix && rt?.netmask) {
+                    const bits = subnetMaskToBits(String(rt.netmask));
+                    if (bits !== null && bits >= 16 && bits <= 30) {
+                        net = computeNetworkCidr(rawPrefix, bits);
+                    }
+                }
+            }
             if (!net || seenSviCidrs.has(net.cidr) || seenRouteCidrs.has(net.cidr)) continue;
             seenRouteCidrs.add(net.cidr);
 
-            const outIntf = String(rt?.interface || rt?.exit_interface || "").trim();
+            const outIntf = String(rt?.outgoing_interface || rt?.interface || rt?.exit_interface || "").trim();
             subnets.push({
                 cidr: net.cidr,
                 networkLong: net.networkLong,
                 maskBits: net.maskBits,
-                gatewayIp: String(rt?.next_hop || "").trim() || netIp,
+                gatewayIp: String(rt?.next_hop || "").trim() || longToIp(net.networkLong),
                 gatewaySwitch: host,
                 gatewayInterface: outIntf || "Route",
                 vlanId: extractVlanId(outIntf),

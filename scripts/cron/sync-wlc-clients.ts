@@ -15,7 +15,7 @@ import { execFile } from "child_process";
 import { promisify } from "util";
 import axios from "axios";
 import { prisma } from "@/lib/prisma";
-import { buildSnapshotSubnetCatalog, findLongestPrefixSubnet } from "@/lib/crawler/ipam-sync";
+import { buildSnapshotSubnetCatalog, computeNetworkCidr, findLongestPrefixSubnet, SubnetInfo } from "@/lib/crawler/ipam-sync";
 
 const execFileAsync = promisify(execFile);
 
@@ -97,16 +97,62 @@ async function pollController(ctrl: WlcTarget, community: string) {
     const OID_CL_INTF = ".1.3.6.1.4.1.14179.2.1.4.1.27";
     const OID_CL_RSSI = ".1.3.6.1.4.1.14179.2.1.6.1.1"; // bsnMobileStationRssi (dBm)
     const OID_CL_SNR = ".1.3.6.1.4.1.14179.2.1.6.1.26"; // bsnMobileStationSnr (dB)
+    // Cisco AireOS dynamic interface table (exact IP + Netmask + VLAN ID per wireless interface!)
+    const OID_IF_NAME = ".1.3.6.1.4.1.14179.1.2.13.1.1";
+    const OID_IF_VLAN = ".1.3.6.1.4.1.14179.1.2.13.1.2";
+    const OID_IF_IP = ".1.3.6.1.4.1.14179.1.2.13.1.4";
+    const OID_IF_MASK = ".1.3.6.1.4.1.14179.1.2.13.1.5";
 
-    const [apRows, ipRows, apMacRows, ssidRows, intfRows, rssiRows, snrRows] = await Promise.all([
+    const [apRows, ipRows, apMacRows, ssidRows, intfRows, rssiRows, snrRows, ifNameRows, ifVlanRows, ifIpRows, ifMaskRows] = await Promise.all([
         snmpWalkOid(ctrl.ip, community, OID_AP_NAME),
         snmpWalkOid(ctrl.ip, community, OID_CL_IP),
         snmpWalkOid(ctrl.ip, community, OID_CL_AP_MAC),
         snmpWalkOid(ctrl.ip, community, OID_CL_SSID),
         snmpWalkOid(ctrl.ip, community, OID_CL_INTF),
         snmpWalkOid(ctrl.ip, community, OID_CL_RSSI),
-        snmpWalkOid(ctrl.ip, community, OID_CL_SNR)
+        snmpWalkOid(ctrl.ip, community, OID_CL_SNR),
+        snmpWalkOid(ctrl.ip, community, OID_IF_NAME),
+        snmpWalkOid(ctrl.ip, community, OID_IF_VLAN),
+        snmpWalkOid(ctrl.ip, community, OID_IF_IP),
+        snmpWalkOid(ctrl.ip, community, OID_IF_MASK)
     ]);
+
+    // Build authoritative WLC interface subnet catalog (handles guest/isolated VLANs like cooper_guest_wifi or utility /19)
+    const wlcSubnets: SubnetInfo[] = [];
+    const extractSuffix = (oid: string, prefix: string) => {
+        const co = oid.startsWith(".") ? oid : `.${oid}`;
+        const cp = prefix.startsWith(".") ? prefix : `.${prefix}`;
+        return co.startsWith(cp + ".") ? co.slice(cp.length + 1) : null;
+    };
+    const ifNameByIdx = new Map<string, string>();
+    for (const r of ifNameRows) { const k = extractSuffix(r.oid, OID_IF_NAME); if (k && r.value) ifNameByIdx.set(k, r.value.trim()); }
+    const ifVlanByIdx = new Map<string, string>();
+    for (const r of ifVlanRows) { const k = extractSuffix(r.oid, OID_IF_VLAN); if (k && r.value && r.value.trim() !== "0") ifVlanByIdx.set(k, r.value.trim()); }
+    const ifMaskByIdx = new Map<string, string>();
+    for (const r of ifMaskRows) { const k = extractSuffix(r.oid, OID_IF_MASK); if (k && r.value) ifMaskByIdx.set(k, r.value.trim()); }
+    for (const r of ifIpRows) {
+        const k = extractSuffix(r.oid, OID_IF_IP);
+        if (!k) continue;
+        const ip = r.value.trim();
+        const mask = ifMaskByIdx.get(k);
+        if (!ip || ip === "0.0.0.0" || !mask) continue;
+        const net = computeNetworkCidr(ip, mask);
+        if (net && net.maskBits >= 16 && net.maskBits <= 30) {
+            const name = ifNameByIdx.get(k) || "Wireless";
+            wlcSubnets.push({
+                cidr: net.cidr,
+                networkLong: net.networkLong,
+                maskBits: net.maskBits,
+                gatewayIp: ip,
+                gatewaySwitch: ctrl.name,
+                gatewayInterface: name,
+                vlanId: ifVlanByIdx.get(k) || null,
+                description: `WLC Interface: ${name}`,
+                site: null,
+                idf: "WIFI"
+            });
+        }
+    }
 
     const apNameByMac = new Map<string, string>();
     for (const r of apRows) {
@@ -176,7 +222,7 @@ async function pollController(ctrl: WlcTarget, community: string) {
         clients.push({ ip, mac, wlcName: ctrl.name, apName, ssid, wlcIntf, site, idf, rssi, snr });
     }
 
-    return { apCount: apNameByMac.size, clients };
+    return { apCount: apNameByMac.size, clients, wlcSubnets };
 }
 
 async function pollArubaController(ctrl: WlcTarget, community: string) {
@@ -195,15 +241,40 @@ async function pollArubaController(ctrl: WlcTarget, community: string) {
     const OID_USER_VLAN = ".1.3.6.1.4.1.14823.2.2.1.4.1.2.1.17";
     const OID_BSSID_ESSID = ".1.3.6.1.4.1.14823.2.2.1.5.2.1.7.1.2";
     const OID_STA_RSSI = ".1.3.6.1.4.1.14823.2.2.1.5.2.2.1.1.14"; // wlanStaRSSI (SNR dB or dBm)
+    const OID_IP_NETMASK = ".1.3.6.1.2.1.4.20.1.3"; // IP-MIB ipAdEntNetMask (indexed by IP)
 
-    const [apRows, roleRows, bssidRows, vlanRows, essidRows, staRssiRows] = await Promise.all([
+    const [apRows, roleRows, bssidRows, vlanRows, essidRows, staRssiRows, ipMaskRows] = await Promise.all([
         snmpWalkOid(ctrl.ip, community, OID_USER_AP),
         snmpWalkOid(ctrl.ip, community, OID_USER_ROLE),
         snmpWalkOid(ctrl.ip, community, OID_USER_BSSID),
         snmpWalkOid(ctrl.ip, community, OID_USER_VLAN),
         snmpWalkOid(ctrl.ip, community, OID_BSSID_ESSID),
-        snmpWalkOid(ctrl.ip, community, OID_STA_RSSI)
+        snmpWalkOid(ctrl.ip, community, OID_STA_RSSI),
+        snmpWalkOid(ctrl.ip, community, OID_IP_NETMASK)
     ]);
+
+    const arubaSubnets: SubnetInfo[] = [];
+    for (const r of ipMaskRows) {
+        const cleanOid = r.oid.startsWith(".") ? r.oid : `.${r.oid}`;
+        const ip = cleanOid.startsWith(OID_IP_NETMASK + ".") ? cleanOid.slice(OID_IP_NETMASK.length + 1) : null;
+        const mask = r.value.trim();
+        if (!ip || !mask || ip.startsWith("127.")) continue;
+        const net = computeNetworkCidr(ip, mask);
+        if (net && net.maskBits >= 16 && net.maskBits <= 30) {
+            arubaSubnets.push({
+                cidr: net.cidr,
+                networkLong: net.networkLong,
+                maskBits: net.maskBits,
+                gatewayIp: ip,
+                gatewaySwitch: ctrl.name,
+                gatewayInterface: "Aruba VLAN",
+                vlanId: null,
+                description: `Aruba Controller Subnet (${ctrl.name})`,
+                site: "CRM",
+                idf: "WIFI"
+            });
+        }
+    }
 
     const extractIndex = (oid: string, prefix: string): string | null => {
         const cleanOid = oid.startsWith(".") ? oid : `.${oid}`;
@@ -303,7 +374,7 @@ async function pollArubaController(ctrl: WlcTarget, community: string) {
         });
     }
 
-    return { apCount: seenAps.size, clients };
+    return { apCount: seenAps.size, clients, arubaSubnets };
 }
 
 async function pollMerakiWireless(apiKey: string) {
@@ -448,7 +519,13 @@ async function run() {
                 }
             })
         ]);
-        const { subnets: realSubnets } = buildSnapshotSubnetCatalog(snapDevices);
+        const { subnets: snapSubnets } = buildSnapshotSubnetCatalog(snapDevices);
+        // Merge WLC dynamic interface subnets + snapshot SVI/route subnets (longest-prefix first)
+        const realSubnetsMap = new Map<string, SubnetInfo>();
+        for (const s of [...ciscoResults.flatMap(r => r.wlcSubnets || []), ...arubaResults.flatMap(r => r.arubaSubnets || []), ...snapSubnets]) {
+            if (!realSubnetsMap.has(s.cidr)) realSubnetsMap.set(s.cidr, s);
+        }
+        const realSubnets = Array.from(realSubnetsMap.values()).sort((a, b) => b.maskBits - a.maskBits);
         const allClients = [
             ...ciscoResults.flatMap(r => r.clients),
             ...arubaResults.flatMap(r => r.clients),
