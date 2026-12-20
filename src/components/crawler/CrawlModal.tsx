@@ -736,18 +736,18 @@ export default function CrawlModal({ isOpen, onClose, onSuccess, initialSeed, in
                                             <div className="flex items-center justify-between">
                                                 <span className="text-[11px] font-semibold text-emerald-400 flex items-center gap-1.5">
                                                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                                                    Enterprise Service Account Active
+                                                    Managed Credential Profiles Active
                                                 </span>
-                                                <span className="text-[10px] text-slate-500 font-mono">.env secured</span>
+                                                <span className="text-[10px] text-emerald-400/80 font-medium">AES-256 Encrypted</span>
                                             </div>
                                             <div className="space-y-1 text-[11px] text-slate-400">
                                                 <div className="flex items-center justify-between">
-                                                    <span>Primary (TACACS+):</span>
-                                                    <span className="font-mono text-slate-200 text-[10px]">NETCRAWL_USER</span>
+                                                    <span>Cooper Domain (TACACS + Local):</span>
+                                                    <span className="text-slate-200 text-[10px] font-medium">Auto-Pinned</span>
                                                 </div>
                                                 <div className="flex items-center justify-between">
-                                                    <span>Fallback (Local Admin):</span>
-                                                    <span className="font-mono text-slate-200 text-[10px]">NETCRAWL_FALLBACK_USER</span>
+                                                    <span>CRMC Domain (TACACS + Local):</span>
+                                                    <span className="text-slate-200 text-[10px] font-medium">Auto-Pinned</span>
                                                 </div>
                                                 <div className="flex items-center justify-between pt-1 border-t border-slate-800/80">
                                                     <span>Initiated By:</span>
