@@ -79,6 +79,7 @@ export default function IpamExplorerPanel({
     const [snapshots, setSnapshots] = useState<any[]>([]);
     const [subnets, setSubnets] = useState<any[]>([]);
     const [ipRecords, setIpRecords] = useState<any[]>([]);
+    const [totalIpRecords, setTotalIpRecords] = useState(0);
     const [page, setPage] = useState(1);
     const [limit, setLimit] = useState(25);
     const [copiedText, setCopiedText] = useState<string | null>(null);
@@ -97,16 +98,24 @@ export default function IpamExplorerPanel({
         return () => clearTimeout(t);
     }, [searchInput]);
 
+    const buildIpamParams = useCallback((extra?: Record<string, string>) => {
+        const params = new URLSearchParams();
+        if (selectedSnapshotId) params.set("snapshotId", selectedSnapshotId);
+        else params.set("window", timeWindow);
+        if (selectedSubnet) params.set("subnet", selectedSubnet);
+        if (recordTypeFilter && recordTypeFilter !== "ALL") params.set("recordType", recordTypeFilter);
+        if (searchQuery) params.set("q", searchQuery);
+        if (extra) {
+            for (const [k, v] of Object.entries(extra)) params.set(k, v);
+        }
+        return params;
+    }, [timeWindow, selectedSnapshotId, selectedSubnet, recordTypeFilter, searchQuery]);
+
     const fetchIpamData = useCallback(async () => {
         setLoading(true);
         setError(null);
         try {
-            const params = new URLSearchParams();
-            if (selectedSnapshotId) params.set("snapshotId", selectedSnapshotId);
-            else params.set("window", timeWindow);
-            if (selectedSubnet) params.set("subnet", selectedSubnet);
-            if (searchQuery) params.set("q", searchQuery);
-
+            const params = buildIpamParams({ page: String(page), limit: String(limit) });
             const res = await fetch(`/api/crawler/ipam?${params.toString()}`);
             const data = await res.json();
             if (data.needsSchemaPush) {
@@ -121,12 +130,13 @@ export default function IpamExplorerPanel({
             setSnapshots(data.snapshots || []);
             setSubnets(data.subnets || []);
             setIpRecords(data.ipRecords || []);
+            setTotalIpRecords(typeof data.totalIpRecords === "number" ? data.totalIpRecords : (data.ipRecords || []).length);
         } catch (err: any) {
             setError(err.message || "Failed to load IPAM data");
         } finally {
             setLoading(false);
         }
-    }, [timeWindow, selectedSnapshotId, selectedSubnet, searchQuery]);
+    }, [buildIpamParams, page, limit]);
 
     useEffect(() => {
         fetchIpamData();
@@ -147,16 +157,7 @@ export default function IpamExplorerPanel({
         }
     };
 
-    const filteredIps = useMemo(() => {
-        if (recordTypeFilter === "ALL") return ipRecords;
-        if (recordTypeFilter === "SVI") return ipRecords.filter(r => r.recordType === "SVI" || r.recordType === "INTERFACE");
-        return ipRecords.filter(r => r.recordType === recordTypeFilter);
-    }, [ipRecords, recordTypeFilter]);
-
-    const paginatedIps = useMemo(() => {
-        const start = (page - 1) * limit;
-        return filteredIps.slice(start, start + limit);
-    }, [filteredIps, page, limit]);
+    const paginatedIps = ipRecords;
 
     const handleCopy = (val: string) => {
         navigator.clipboard.writeText(val);
@@ -166,7 +167,7 @@ export default function IpamExplorerPanel({
 
     const dateStamp = new Date().toISOString().slice(0, 10);
 
-    const handleExportCsv = () => {
+    const handleExportCsv = async () => {
         if (subView === "subnets") {
             downloadCsv(
                 `ipam_subnets_${dateStamp}.csv`,
@@ -177,15 +178,31 @@ export default function IpamExplorerPanel({
                 ])
             );
         } else {
-            downloadCsv(
-                `ipam_ip_sightings_${dateStamp}.csv`,
-                ["IP Address", "MAC Address", "Type", "Subnet", "VLAN", "Access Switch", "Access Port / SVI", "Gateway Switch", "Site", "Closet", "First Seen", "Last Seen", "Sightings", "Last Snapshot #"],
-                ipRecords.map(r => [
-                    r.ipAddress, r.macAddress || "", r.recordType, r.subnetCidr || "", r.vlanId || "",
-                    r.accessSwitch || "", r.accessPort || "", r.gatewaySwitch || "", r.site, r.idf,
-                    r.firstSeen, r.lastSeen, r.sightingCount, r.lastSnapshotNumber
-                ])
-            );
+            try {
+                const params = buildIpamParams({ export: "1" });
+                const res = await fetch(`/api/crawler/ipam?${params.toString()}`);
+                const json = await res.json();
+                const exportRows = Array.isArray(json?.ipRecords) ? json.ipRecords : ipRecords;
+                downloadCsv(
+                    `ipam_ip_sightings_${dateStamp}.csv`,
+                    ["IP Address", "MAC Address", "Type", "Subnet", "VLAN", "Access Switch", "Access Port / SVI", "Gateway Switch", "Site", "Closet", "First Seen", "Last Seen", "Sightings", "Last Snapshot #"],
+                    exportRows.map((r: any) => [
+                        r.ipAddress, r.macAddress || "", r.recordType, r.subnetCidr || "", r.vlanId || "",
+                        r.accessSwitch || "", r.accessPort || "", r.gatewaySwitch || "", r.site, r.idf,
+                        r.firstSeen, r.lastSeen, r.sightingCount, r.lastSnapshotNumber
+                    ])
+                );
+            } catch {
+                downloadCsv(
+                    `ipam_ip_sightings_${dateStamp}.csv`,
+                    ["IP Address", "MAC Address", "Type", "Subnet", "VLAN", "Access Switch", "Access Port / SVI", "Gateway Switch", "Site", "Closet", "First Seen", "Last Seen", "Sightings", "Last Snapshot #"],
+                    ipRecords.map(r => [
+                        r.ipAddress, r.macAddress || "", r.recordType, r.subnetCidr || "", r.vlanId || "",
+                        r.accessSwitch || "", r.accessPort || "", r.gatewaySwitch || "", r.site, r.idf,
+                        r.firstSeen, r.lastSeen, r.sightingCount, r.lastSnapshotNumber
+                    ])
+                );
+            }
         }
     };
 
@@ -350,7 +367,7 @@ export default function IpamExplorerPanel({
                             }`}
                         >
                             <History className="w-3.5 h-3.5" />
-                            <span>IP / MAC Sightings ({filteredIps.length})</span>
+                            <span>IP / MAC Sightings ({totalIpRecords.toLocaleString()})</span>
                         </button>
 
                         {subView === "ips" && (
@@ -478,10 +495,10 @@ export default function IpamExplorerPanel({
                     </table>
                 ) : (
                     <>
-                        {filteredIps.length > 0 && (
+                        {totalIpRecords > 0 && (
                             <div className="px-4 py-2 bg-slate-950/70 border-b border-slate-800/80">
                                 <PaginationControls
-                                    totalRecords={filteredIps.length}
+                                    totalRecords={totalIpRecords}
                                     page={page}
                                     limit={limit}
                                     limitOptions={[25, 50, 100]}

@@ -27,7 +27,11 @@ export async function GET(request: NextRequest) {
         const windowParam = (searchParams.get("window") || "30d").toLowerCase(); // latest | 24h | 7d | 30d
         const snapshotIdParam = searchParams.get("snapshotId")?.trim() || null;
         const subnetFilter = searchParams.get("subnet")?.trim() || null;
+        const recordTypeParam = (searchParams.get("recordType") || "ALL").toUpperCase();
         const search = (searchParams.get("q") || "").trim().toLowerCase();
+        const isExport = searchParams.get("export") === "1";
+        const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1);
+        const limit = Math.min(500, Math.max(10, parseInt(searchParams.get("limit") || "25", 10) || 25));
 
         // Ensure 30-day backfill has run once transparently
         try {
@@ -386,6 +390,18 @@ export async function GET(request: NextRequest) {
             );
         }
 
+        if (recordTypeParam && recordTypeParam !== "ALL") {
+            if (recordTypeParam === "SVI") {
+                ipRecords = ipRecords.filter(r => r.recordType === "SVI" || r.recordType === "INTERFACE");
+            } else {
+                ipRecords = ipRecords.filter(r => r.recordType === recordTypeParam);
+            }
+        }
+
+        const totalIpRecords = ipRecords.length;
+        const startIdx = (page - 1) * limit;
+        const responseIpRecords = isExport ? ipRecords : ipRecords.slice(startIdx, startIdx + limit);
+
         return NextResponse.json({
             needsSchemaPush: false,
             summary: {
@@ -400,7 +416,10 @@ export async function GET(request: NextRequest) {
             },
             snapshots: recentSnapshots,
             subnets,
-            ipRecords: ipRecords.slice(0, 2000)
+            totalIpRecords,
+            page,
+            limit,
+            ipRecords: responseIpRecords
         });
     } catch (err: any) {
         console.error("[IPAM] Failed to query IP repository:", err);
