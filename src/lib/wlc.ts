@@ -1,4 +1,5 @@
 import dgram from 'dgram';
+import axios from 'axios';
 
 export interface WlcClientTelemetry {
     found: boolean;
@@ -334,6 +335,66 @@ export async function fetchWlcClientTelemetry(mac: string): Promise<WlcClientTel
             }
         } catch {
             // Try next Aruba controller
+        }
+    }
+
+    // Fallback 2: Live Meraki Dashboard API v1 lookup (clients/search + wireless/signalQualityHistory)
+    const merakiKey = clean(process.env.MERAKI_API_KEY || '');
+    if (merakiKey) {
+        const t0 = Date.now();
+        const headers = { 'X-Cisco-Meraki-API-Key': merakiKey, Accept: 'application/json' };
+        try {
+            const orgsRes = await axios.get('https://api.meraki.com/api/v1/organizations', { headers, timeout: 5000 });
+            const orgs = Array.isArray(orgsRes.data) ? orgsRes.data : [];
+            for (const org of orgs) {
+                const searchRes = await axios.get(
+                    `https://api.meraki.com/api/v1/organizations/${org.id}/clients/search`,
+                    { params: { mac }, headers, timeout: 6000 }
+                ).catch(() => null);
+                const hit = searchRes?.data;
+                const records = Array.isArray(hit?.records) ? hit.records : [];
+                const wirelessRec = records.find((r: any) =>
+                    r?.ssid || String(r?.recentDeviceConnection || '').toLowerCase() === 'wireless'
+                ) || records[0];
+                const netId = wirelessRec?.network?.id;
+                const clientId = hit?.clientId;
+
+                if (wirelessRec && netId) {
+                    let rssi: number | undefined;
+                    let snr: number | undefined;
+                    if (clientId) {
+                        const sqRes = await axios.get(
+                            `https://api.meraki.com/api/v1/networks/${netId}/wireless/signalQualityHistory`,
+                            { params: { clientId, timespan: 3600 }, headers, timeout: 6000 }
+                        ).catch(() => null);
+                        const buckets = Array.isArray(sqRes?.data) ? sqRes.data : [];
+                        for (let bi = buckets.length - 1; bi >= 0; bi--) {
+                            const b = buckets[bi];
+                            if (typeof b?.rssi === 'number' || typeof b?.snr === 'number') {
+                                if (typeof b.rssi === 'number') rssi = Math.round(b.rssi);
+                                if (typeof b.snr === 'number') snr = Math.round(b.snr);
+                                break;
+                            }
+                        }
+                    }
+
+                    return {
+                        found: true,
+                        wlcName: `Meraki (${wirelessRec.network?.name || org.name || 'Cloud'})`,
+                        mac,
+                        status: wirelessRec.status || 'Online (Meraki)',
+                        apName: wirelessRec.recentDeviceName || undefined,
+                        apMac: wirelessRec.recentDeviceMac || undefined,
+                        ssid: wirelessRec.ssid || undefined,
+                        ipAddress: wirelessRec.ip || undefined,
+                        rssi,
+                        snr,
+                        latencyMs: Date.now() - t0
+                    };
+                }
+            }
+        } catch {
+            // Meraki lookup optional
         }
     }
 

@@ -869,7 +869,7 @@ export default function WirelessMonitorPage() {
                                     </div>
                                 ) : (
                                     <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-center text-xs text-slate-400">
-                                        Client is not currently associated on Cisco/Aruba WLCs via live SNMP (may be on Meraki, offline, or roamed).
+                                        Client is not currently associated on Cisco, Aruba, or Meraki wireless (may be offline or roamed).
                                     </div>
                                 )}
 
