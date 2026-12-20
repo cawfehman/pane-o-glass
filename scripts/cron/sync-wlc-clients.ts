@@ -97,11 +97,12 @@ async function pollController(ctrl: WlcTarget, community: string) {
     const OID_CL_INTF = ".1.3.6.1.4.1.14179.2.1.4.1.27";
     const OID_CL_RSSI = ".1.3.6.1.4.1.14179.2.1.6.1.1"; // bsnMobileStationRssi (dBm)
     const OID_CL_SNR = ".1.3.6.1.4.1.14179.2.1.6.1.26"; // bsnMobileStationSnr (dB)
-    // Cisco AireOS dynamic interface table (exact IP + Netmask + VLAN ID per wireless interface!)
+    // Cisco AireOS agentInterfaceConfigTable (.1.3.6.1.4.1.14179.1.2.13.1):
+    //   .1 = agentInterfaceName, .2 = agentInterfaceVlanId, .4 = MAC, .5 = IPAddress, .6 = IPNetmask
     const OID_IF_NAME = ".1.3.6.1.4.1.14179.1.2.13.1.1";
     const OID_IF_VLAN = ".1.3.6.1.4.1.14179.1.2.13.1.2";
-    const OID_IF_IP = ".1.3.6.1.4.1.14179.1.2.13.1.4";
-    const OID_IF_MASK = ".1.3.6.1.4.1.14179.1.2.13.1.5";
+    const OID_IF_IP = ".1.3.6.1.4.1.14179.1.2.13.1.5";
+    const OID_IF_MASK = ".1.3.6.1.4.1.14179.1.2.13.1.6";
 
     const [apRows, ipRows, apMacRows, ssidRows, intfRows, rssiRows, snrRows, ifNameRows, ifVlanRows, ifIpRows, ifMaskRows] = await Promise.all([
         snmpWalkOid(ctrl.ip, community, OID_AP_NAME),
