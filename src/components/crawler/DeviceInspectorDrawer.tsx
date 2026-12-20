@@ -473,9 +473,9 @@ export default function DeviceInspectorDrawer({
     return (
         <div className="fixed inset-y-0 right-0 w-full sm:w-[540px] bg-slate-900 border-l border-slate-800 shadow-2xl z-50 flex flex-col transition-all duration-300">
             {/* Header */}
-            <div className="px-6 py-5 border-b border-slate-800 flex items-start justify-between bg-slate-950/70">
-                <div className="flex items-center gap-3">
-                    <div className={`p-2.5 rounded-xl border ${
+            <div className="px-6 py-5 border-b border-slate-800 flex items-start justify-between gap-3 bg-slate-950/70">
+                <div className="flex items-start gap-3 min-w-0 flex-1">
+                    <div className={`p-2.5 rounded-xl border shrink-0 mt-0.5 ${
                         isUnverified
                             ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
                             : !isReachable 
@@ -488,9 +488,9 @@ export default function DeviceInspectorDrawer({
                     }`}>
                         {isUnverified ? <Compass className="w-6 h-6" /> : <Server className="w-6 h-6" />}
                     </div>
-                    <div>
-                        <div className="flex items-center gap-2">
-                            <h2 className="text-lg font-bold text-white tracking-tight">{device.hostname}</h2>
+                    <div className="min-w-0 flex-1">
+                        <h2 className="text-lg font-bold text-white tracking-tight break-words leading-snug">{device.hostname}</h2>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
                             <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold border ${
                                 isUnverified
                                     ? 'bg-amber-950/60 text-amber-400 border-amber-700/80'

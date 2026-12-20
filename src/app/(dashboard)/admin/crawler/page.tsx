@@ -86,6 +86,7 @@ export default function AdminCrawlerPage() {
     // Active sub-view tab
     const [activeTab, setActiveTab] = useState<"overview" | "inventory" | "topology" | "tracer" | "failures">("inventory");
     const [topologyDeselectedSwitches, setTopologyDeselectedSwitches] = useState<Set<string>>(new Set());
+    const [inventoryFocusHostname, setInventoryFocusHostname] = useState<string | null>(null);
 
     // Drawer selection
     const [selectedDevice, setSelectedDevice] = useState<any | null>(null);
@@ -773,7 +774,11 @@ export default function AdminCrawlerPage() {
                         <NetworkOverviewReport
                             devices={devices}
                             siteDirectory={currentSnapshotData?.siteDirectory}
-                            onSelectDevice={(d) => setSelectedDevice(d)}
+                            onSelectDevice={(d) => {
+                                setSelectedDevice(null);
+                                setInventoryFocusHostname(d.hostname);
+                                setActiveTab("inventory");
+                            }}
                         />
                     </div>
                 )}
@@ -784,6 +789,8 @@ export default function AdminCrawlerPage() {
                         links={links}
                         siteDirectory={currentSnapshotData?.siteDirectory}
                         folders={existingFolders}
+                        focusDeviceHostname={inventoryFocusHostname}
+                        onFocusDeviceHandled={() => setInventoryFocusHostname(null)}
                         onReseedDevice={(d) => {
                             setReseedDevice(d);
                             setIsCrawlModalOpen(true);
@@ -934,8 +941,9 @@ export default function AdminCrawlerPage() {
                             allDevices={devices}
                             siteDirectory={currentSnapshotData?.siteDirectory}
                             onSelectDevice={(host) => {
-                                handleSelectDeviceByHostname(host);
-                                setActiveTab("topology");
+                                setSelectedDevice(null);
+                                setInventoryFocusHostname(host);
+                                setActiveTab("inventory");
                             }}
                             onRefresh={() => {
                                 if (selectedSnapshotId) {

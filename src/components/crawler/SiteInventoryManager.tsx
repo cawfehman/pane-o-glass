@@ -67,6 +67,8 @@ interface SiteInventoryManagerProps {
     onAddSite?: (folderPath?: string) => void;
     onRefreshSnapshot?: () => void;
     onNavigateToTopology?: (siteCode?: string) => void;
+    focusDeviceHostname?: string | null;
+    onFocusDeviceHandled?: () => void;
 }
 
 export type FreshnessCategory = "fresh" | "recent" | "stale" | "uncrawled" | "failed";
@@ -164,7 +166,9 @@ export default function SiteInventoryManager({
     onEditSite,
     onAddSite,
     onRefreshSnapshot,
-    onNavigateToTopology
+    onNavigateToTopology,
+    focusDeviceHostname,
+    onFocusDeviceHandled
 }: SiteInventoryManagerProps) {
     const [declaredFolders, setDeclaredFolders] = useState<string[]>(() => folders || []);
 
@@ -204,6 +208,36 @@ export default function SiteInventoryManager({
         if (codes.length > 0) return { type: "site", siteCode: codes[0] };
         return { type: "folder", folderPath: "All" };
     });
+
+    // When navigated from Remediation & Hygiene or Overview & Reports, open the device directly in the main pane
+    useEffect(() => {
+        if (!focusDeviceHostname || devices.length === 0) return;
+        const target = focusDeviceHostname.trim().toLowerCase();
+        const targetCanon = target.split(".")[0].split("(")[0].trim();
+        const match = devices.find(d => {
+            const h = String(d.hostname || "").trim().toLowerCase();
+            const c = h.split(".")[0].split("(")[0].trim();
+            return h === target || c === targetCanon;
+        });
+        if (match) {
+            setSelectedEntity({ type: "device", hostname: match.hostname });
+            const { site, idf } = parseDeviceSiteAndIdf(match.hostname, match.siteOverride || match.site, match.idfOverride || match.idf);
+            const meta = siteDirectory[site] || siteDirectory[site.toUpperCase()];
+            if (meta?.folderPath) {
+                const parts = meta.folderPath.split("/");
+                const folderUpdates: Record<string, boolean> = {};
+                let acc = "";
+                for (const p of parts) {
+                    acc = acc ? `${acc}/${p}` : p;
+                    folderUpdates[acc] = true;
+                }
+                setExpandedFolders(prev => ({ ...prev, ...folderUpdates }));
+            }
+            setExpandedSites(prev => ({ ...prev, [site]: true }));
+            setExpandedIdfs(prev => ({ ...prev, [`${site}::${idf}`]: true }));
+        }
+        if (onFocusDeviceHandled) onFocusDeviceHandled();
+    }, [focusDeviceHostname, devices, siteDirectory, onFocusDeviceHandled]);
 
     // Modal states
     const [isExportModalOpen, setIsExportModalOpen] = useState(false);
