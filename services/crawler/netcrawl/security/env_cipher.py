@@ -101,13 +101,22 @@ def _prompt_and_encrypt(var_name: Optional[str]) -> Optional[str]:
     return encrypt_secret(secret)
 
 
+def _print_results(results: list[tuple[str, str]]) -> None:
+    if results:
+        print("\nPaste these into /opt/linux-dash/.env:")
+        for k, tok in results:
+            print(f'{k}="{tok}"')
+    else:
+        print("\nNo variables encrypted.")
+
+
 def _cli() -> int:
     if len(sys.argv) < 2 or sys.argv[1] not in ("init-key", "encrypt", "batch", "decrypt"):
         print(
             "Usage:\n"
             "  python3 env_cipher.py init-key [path]              # Generate chmod-600 master key\n"
             "  python3 env_cipher.py encrypt [VAR1 VAR2 ...]      # Encrypt one or more vars (hidden double-entry)\n"
-            "  python3 env_cipher.py batch                        # Interactive loop for multiple vars\n"
+            "  python3 env_cipher.py batch                        # Interactive loop for multiple vars (type 'q' to quit)\n"
             "  python3 env_cipher.py decrypt <token>              # Verify decryption\n"
         )
         return 1
@@ -132,47 +141,56 @@ def _cli() -> int:
         var_names = [a.strip() for a in sys.argv[2:] if a.strip()]
         if len(var_names) <= 1:
             var_name = var_names[0] if var_names else None
-            token = _prompt_and_encrypt(var_name)
+            try:
+                token = _prompt_and_encrypt(var_name)
+            except (KeyboardInterrupt, EOFError):
+                print("\nExited.")
+                return 0
             if not token:
                 return 1
             print("\nVerified match. Paste this into /opt/linux-dash/.env:")
             print(f'{var_name}="{token}"' if var_name else token)
             return 0
 
+        print("Press Ctrl+C at any prompt (or 'q' on retry) to quit early.\n")
         results: list[tuple[str, str]] = []
-        for var_name in var_names:
+        try:
+            for var_name in var_names:
+                quit_early = False
+                while True:
+                    token = _prompt_and_encrypt(var_name)
+                    if token:
+                        print(f"Verified match for {var_name}.\n")
+                        results.append((var_name, token))
+                        break
+                    retry = input(f"Retry {var_name}? [Y/n/q]: ").strip().lower()
+                    if retry in ("q", "quit"):
+                        quit_early = True
+                        break
+                    if retry == "n":
+                        break
+                if quit_early:
+                    break
+        except (KeyboardInterrupt, EOFError):
+            print("\nExited early.")
+        _print_results(results)
+        return 0
+
+    if cmd == "batch":
+        print("Interactive batch encryption (type 'q' or press Enter on variable name, or Ctrl+C, to quit).\n")
+        results: list[tuple[str, str]] = []
+        try:
             while True:
+                var_name = input("Variable name (e.g. AD_BIND_PASSWORD, 'q' or Enter to finish): ").strip()
+                if not var_name or var_name.lower() in ("q", "quit"):
+                    break
                 token = _prompt_and_encrypt(var_name)
                 if token:
                     print(f"Verified match for {var_name}.\n")
                     results.append((var_name, token))
-                    break
-                retry = input(f"Retry {var_name}? [Y/n]: ").strip().lower()
-                if retry == "n":
-                    break
-        if results:
-            print("\nPaste these into /opt/linux-dash/.env:")
-            for k, tok in results:
-                print(f'{k}="{tok}"')
-        return 0
-
-    if cmd == "batch":
-        print("Interactive batch encryption (press Enter on empty variable name when done).\n")
-        results: list[tuple[str, str]] = []
-        while True:
-            var_name = input("Variable name (e.g. AD_BIND_PASSWORD, or Enter to finish): ").strip()
-            if not var_name:
-                break
-            token = _prompt_and_encrypt(var_name)
-            if token:
-                print(f"Verified match for {var_name}.\n")
-                results.append((var_name, token))
-        if results:
-            print("\nPaste these into /opt/linux-dash/.env:")
-            for k, tok in results:
-                print(f'{k}="{tok}"')
-        else:
-            print("No variables encrypted.")
+        except (KeyboardInterrupt, EOFError):
+            print("\nExited early.")
+        _print_results(results)
         return 0
 
     if cmd == "decrypt":
