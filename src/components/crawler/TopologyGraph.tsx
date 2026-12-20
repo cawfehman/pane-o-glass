@@ -675,6 +675,15 @@ export default function TopologyGraph({
         if (!newViewName.trim()) return;
         setSavingView(true);
         try {
+            const payloadLayout = deselectedSwitches.size > 0
+                ? {
+                    __v: 2,
+                    siteOffsets,
+                    visibleSwitches: unifiedDevices
+                        .map(d => d.canonicalHostname || d.hostname)
+                        .filter(h => !deselectedSwitches.has(h))
+                }
+                : siteOffsets;
             const res = await fetch("/api/crawler/views", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -682,7 +691,7 @@ export default function TopologyGraph({
                     name: newViewName.trim(),
                     description: newViewDescription.trim(),
                     snapshotId: snapshotId || "master",
-                    layoutData: siteOffsets
+                    layoutData: payloadLayout
                 })
             });
             const data = await res.json();
@@ -725,7 +734,22 @@ export default function TopologyGraph({
         } else {
             const found = savedViews.find(v => v.id === viewId);
             if (found && found.layoutData) {
-                setSiteOffsets(found.layoutData);
+                if (found.layoutData.__v === 2) {
+                    setSiteOffsets(found.layoutData.siteOffsets || {});
+                    if (Array.isArray(found.layoutData.visibleSwitches)) {
+                        const visibleSet = new Set<string>(found.layoutData.visibleSwitches);
+                        const nextDeselected = new Set<string>();
+                        for (const d of unifiedDevices) {
+                            const h = d.canonicalHostname || d.hostname;
+                            if (!visibleSet.has(h)) nextDeselected.add(h);
+                        }
+                        setDeselectedSwitches(nextDeselected);
+                        setSiteFilter("ALL");
+                        setActiveDrillHub(null);
+                    }
+                } else {
+                    setSiteOffsets(found.layoutData);
+                }
                 setActiveLayoutView(viewId);
             }
         }
@@ -1286,10 +1310,63 @@ export default function TopologyGraph({
         setDeselectedSwitches(next);
     };
 
+    const [blankCanvasSearch, setBlankCanvasSearch] = useState("");
     const selectAllSwitches = () => setDeselectedSwitches(new Set());
     const deselectAllSwitches = () => {
         const all = new Set(unifiedDevices.map(d => d.canonicalHostname || d.hostname));
         setDeselectedSwitches(all);
+    };
+    const handleStartBlankCanvas = () => {
+        setSiteFilter("ALL");
+        setActiveDrillHub(null);
+        setBlankCanvasSearch("");
+        deselectAllSwitches();
+        setIsSiteManagerOpen(true);
+    };
+    const handleAddDeviceToCanvas = (canonicalHost: string) => {
+        setDeselectedSwitches(prev => {
+            const next = new Set(prev);
+            next.delete(canonicalHost);
+            return next;
+        });
+    };
+    const handleAddSiteToCanvas = (siteCode: string) => {
+        const hostsInSite = unifiedDevices
+            .filter(d => parseDeviceSiteAndIdf(d.hostname, d.site, d.idf).site === siteCode)
+            .map(d => d.canonicalHostname || d.hostname);
+        setDeselectedSwitches(prev => {
+            const next = new Set(prev);
+            for (const h of hostsInSite) next.delete(h);
+            return next;
+        });
+    };
+    const handleExpandOneHop = () => {
+        const visibleSet = new Set(filteredDevices.map(d => d.canonicalHostname || d.hostname));
+        const visibleLower = new Set(Array.from(visibleSet).map(h => h.toLowerCase()));
+        const canonicalByLower = new Map<string, string>();
+        for (const d of unifiedDevices) {
+            const c = d.canonicalHostname || d.hostname;
+            canonicalByLower.set(c.toLowerCase(), c);
+            if (d.hostname) canonicalByLower.set(getCanonicalHostname(d.hostname).toLowerCase(), c);
+        }
+        const toReveal = new Set<string>();
+        for (const l of links) {
+            const src = getCanonicalHostname(l.sourceDevice || "").toLowerCase();
+            const dst = getCanonicalHostname(l.targetDevice || "").toLowerCase();
+            if (visibleLower.has(src) && canonicalByLower.has(dst)) {
+                toReveal.add(canonicalByLower.get(dst)!);
+            }
+            if (visibleLower.has(dst) && canonicalByLower.has(src)) {
+                toReveal.add(canonicalByLower.get(src)!);
+            }
+        }
+        if (toReveal.size > 0) {
+            setDeselectedSwitches(prev => {
+                const next = new Set(prev);
+                for (const h of toReveal) next.delete(h);
+                return next;
+            });
+        }
     };
 
     const handleOpenBulkEdit = () => {
@@ -3599,6 +3676,43 @@ export default function TopologyGraph({
                     )}
                 </button>
 
+                {/* Blank Canvas / Custom Map Builder Controls */}
+                <button
+                    type="button"
+                    onClick={handleStartBlankCanvas}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-sm ${
+                        filteredDevices.length === 0 && unifiedDevices.length > 0
+                            ? "bg-emerald-600 text-white ring-1 ring-emerald-400"
+                            : "bg-slate-950 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800"
+                    }`}
+                    title="Clear canvas to a blank slate and build a custom map from scratch"
+                >
+                    <LayoutGrid className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Blank Canvas</span>
+                </button>
+
+                {deselectedSwitches.size > 0 && filteredDevices.length > 0 && (
+                    <>
+                        <button
+                            type="button"
+                            onClick={handleExpandOneHop}
+                            className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-cyan-950/70 hover:bg-cyan-900/80 text-cyan-300 border border-cyan-700/60 flex items-center gap-1 transition cursor-pointer"
+                            title="Add all direct CDP/EIGRP neighbors (+1 hop) of switches currently on the canvas"
+                        >
+                            <GitMerge className="w-3.5 h-3.5" />
+                            <span>+1 Hop</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={selectAllSwitches}
+                            className="px-2 py-1 rounded-lg text-xs font-semibold bg-slate-950 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-800 transition cursor-pointer"
+                            title="Restore all switches onto the topology canvas"
+                        >
+                            Show All
+                        </button>
+                    </>
+                )}
+
                 <div className="h-4 w-[1px] bg-slate-800 mx-1"></div>
 
                 {/* Site Filter */}
@@ -4863,6 +4977,112 @@ export default function TopologyGraph({
                         </button>
                     )}
                 </div>
+
+                {/* Blank Canvas Quick-Builder Overlay */}
+                {filteredDevices.length === 0 && unifiedDevices.length > 0 && (
+                    <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none p-6">
+                        <div className="pointer-events-auto w-full max-w-lg bg-slate-900/95 backdrop-blur-md border border-slate-700/80 rounded-2xl shadow-2xl p-6 space-y-4">
+                            <div className="flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-3">
+                                    <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
+                                        <LayoutGrid className="w-5 h-5" />
+                                    </div>
+                                    <div>
+                                        <h3 className="text-sm font-bold text-white">Blank Canvas — Map Builder</h3>
+                                        <p className="text-xs text-slate-400">
+                                            Add specific switches or sites below, use the Site Manager sidebar, or click <span className="text-cyan-300 font-semibold">+1 Hop</span> to grow outward.
+                                        </p>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Quick Search to Add a Device */}
+                            <div className="relative">
+                                <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-500 pointer-events-none" />
+                                <input
+                                    type="text"
+                                    value={blankCanvasSearch}
+                                    onChange={(e) => setBlankCanvasSearch(e.target.value)}
+                                    placeholder="Search switch hostname, IP, or site to drop onto canvas..."
+                                    className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-10 pr-4 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500 transition"
+                                    style={{ paddingLeft: "2.5rem" }}
+                                />
+                            </div>
+
+                            {blankCanvasSearch.trim().length > 0 ? (
+                                <div className="max-h-52 overflow-y-auto custom-scrollbar divide-y divide-slate-800/80 border border-slate-800 rounded-xl bg-slate-950/70">
+                                    {unifiedDevices
+                                        .filter(d => {
+                                            const q = blankCanvasSearch.trim().toLowerCase();
+                                            return (
+                                                (d.hostname || "").toLowerCase().includes(q) ||
+                                                (d.ipAddress || "").toLowerCase().includes(q) ||
+                                                (d.site || "").toLowerCase().includes(q)
+                                            );
+                                        })
+                                        .slice(0, 15)
+                                        .map(d => {
+                                            const canon = d.canonicalHostname || d.hostname;
+                                            return (
+                                                <button
+                                                    key={canon}
+                                                    type="button"
+                                                    onClick={() => handleAddDeviceToCanvas(canon)}
+                                                    className="w-full px-3 py-2 flex items-center justify-between hover:bg-slate-800/80 transition text-left cursor-pointer"
+                                                >
+                                                    <div>
+                                                        <div className="text-xs font-mono font-bold text-slate-100">{canon}</div>
+                                                        <div className="text-[11px] font-mono text-slate-400">
+                                                            {d.ipAddress || "No IP"} • {d.site || "UNK"} • {d.role || "Switch"}
+                                                        </div>
+                                                    </div>
+                                                    <span className="px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[11px] font-semibold">
+                                                        + Add
+                                                    </span>
+                                                </button>
+                                            );
+                                        })}
+                                </div>
+                            ) : (
+                                <div className="space-y-2">
+                                    <div className="text-[10px] uppercase tracking-wider font-bold text-slate-400">
+                                        Quick-Add a Site ({uniqueSites.length} available)
+                                    </div>
+                                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto custom-scrollbar">
+                                        {uniqueSites.slice(0, 18).map(siteCode => (
+                                            <button
+                                                key={siteCode}
+                                                type="button"
+                                                onClick={() => handleAddSiteToCanvas(siteCode)}
+                                                className="px-2.5 py-1 rounded-lg bg-slate-950 hover:bg-blue-950/80 text-slate-300 hover:text-blue-200 border border-slate-800 hover:border-blue-600/60 text-xs font-mono font-semibold transition cursor-pointer"
+                                            >
+                                                + {siteCode}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+
+                            <div className="flex items-center justify-between pt-2 border-t border-slate-800">
+                                <button
+                                    type="button"
+                                    onClick={() => setIsSiteManagerOpen(true)}
+                                    className="px-3 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/40 text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
+                                >
+                                    <PanelLeft className="w-3.5 h-3.5" />
+                                    <span>Browse Site Tree</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={selectAllSwitches}
+                                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition cursor-pointer"
+                                >
+                                    Restore All ({unifiedDevices.length})
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                )}
 
                 <svg
                     width="100%"

@@ -393,11 +393,16 @@ class DatabaseManager:
 
             conn.commit()
 
-        # Also export standalone JSON archive file
-        self.export_snapshot_json(snapshot_id, reseed_points=reseed_points)
+        # Also export standalone JSON archive file (pass in-memory devices so eigrp_neighbors & alias_ips are preserved)
+        self.export_snapshot_json(snapshot_id, reseed_points=reseed_points, devices_override=devices)
         return snapshot_id
 
-    def export_snapshot_json(self, snapshot_id: int, reseed_points: Optional[List[Dict[str, Any]]] = None) -> Path:
+    def export_snapshot_json(
+        self,
+        snapshot_id: int,
+        reseed_points: Optional[List[Dict[str, Any]]] = None,
+        devices_override: Optional[List[Device]] = None,
+    ) -> Path:
         """Export snapshot to a clean JSON file."""
         meta = self.get_snapshot_by_id(snapshot_id)
         if not meta:
@@ -406,7 +411,7 @@ class DatabaseManager:
         if reseed_points:
             meta.reseed_points = reseed_points
 
-        devices = self.get_devices_for_snapshot(snapshot_id)
+        devices = devices_override if devices_override is not None else self.get_devices_for_snapshot(snapshot_id)
         safe_ts = meta.timestamp.replace(":", "-").replace(" ", "_")
         target_path = self.snapshots_dir / f"snapshot_{snapshot_id}_{safe_ts}.json"
 

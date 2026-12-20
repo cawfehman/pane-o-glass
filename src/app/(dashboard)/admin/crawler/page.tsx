@@ -730,14 +730,14 @@ export default function AdminCrawlerPage() {
                         onClick={() => setActiveTab("failures")}
                         className={`flex items-center gap-2 px-4 py-2.5 text-xs font-semibold border-b-2 transition -mb-[1px] ${
                             activeTab === "failures"
-                                ? "text-red-400 border-red-500 bg-slate-900/40 rounded-t-lg"
+                                ? "text-amber-400 border-amber-500 bg-slate-900/40 rounded-t-lg"
                                 : "text-slate-400 border-transparent hover:text-slate-200"
                         }`}
                     >
                         <ShieldAlert className="w-4 h-4" />
-                        Failure Center
+                        Remediation &amp; Hygiene
                         {unreachableDevices.length > 0 && (
-                            <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-red-500/20 text-red-300 font-mono">
+                            <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-amber-500/20 text-amber-300 font-mono">
                                 {unreachableDevices.length}
                             </span>
                         )}
@@ -893,6 +893,8 @@ export default function AdminCrawlerPage() {
                     <div className="flex-1 h-full min-h-0 flex flex-col">
                         <FailureInvestigationTable
                             unreachableDevices={unreachableDevices}
+                            allDevices={devices}
+                            siteDirectory={currentSnapshotData?.siteDirectory}
                             onSelectDevice={(host) => {
                                 handleSelectDeviceByHostname(host);
                                 setActiveTab("topology");

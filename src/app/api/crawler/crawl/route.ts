@@ -441,9 +441,9 @@ async function persistLatestSnapshot(
                 status: dev.status,
                 failureReason: dev.failure_reason,
                 discoveredVia: dev.discovered_via,
-                credentialUsed: dev.credential_used 
-                    ? (dev.credential_used.toLowerCase().includes("fallback") || dev.credential_used.toLowerCase().includes("local") ? "Local" : "TACACS")
-                    : null,
+                credentialUsed: dev.credential_used
+                    ? String(dev.credential_used).replace(/\s*\(telnet\)\s*$/i, "").trim().toUpperCase()
+                    : (ov?.credentialProfile ? String(ov.credentialProfile).trim().toUpperCase() : null),
                 authTimeMs: dev.auth_time_ms ?? null,
                 hopDistance: dev.hop_distance ?? 0,
                 isReseedFrontier: Boolean(dev.is_reseed_frontier),
