@@ -5,6 +5,7 @@ import fs from "fs";
 import { spawn, execFile } from "child_process";
 import { promisify } from "util";
 import { ensureSitesExistFromDevices } from "@/lib/sites";
+import { acquireCrawlLock, releaseCrawlLock } from "@/lib/crawler/crawl-lock";
 
 const execFileAsync = promisify(execFile);
 
@@ -177,6 +178,16 @@ async function run() {
     const useMock = process.env.NETCRAWL_MOCK === "true";
 
     console.log(`[${timestamp}] [CONFIG] Seeds: [${seeds.join(", ")}] | Profile: ${profile.toUpperCase()} | Max Hops: ${maxHops} | Python: ${pythonBin}`);
+
+    // Prevent concurrent crawls across GUI and scheduled cron
+    const lockResult = acquireCrawlLock(crawlerDir, "Nightly Cron", "cron", seeds);
+    if (!lockResult.acquired) {
+        const holder = lockResult.holder;
+        console.warn(`[${timestamp}] [SKIP] Another network crawl is already active (started by ${holder?.startedBy || "unknown"} at ${holder?.startedAt || "unknown"}). Skipping nightly run to avoid collision.`);
+        await prisma.$disconnect();
+        process.exit(0);
+    }
+    const lockToken = lockResult.lock.token;
 
     // Export device overrides to pass to crawler engine
     const rawOverrides = await prisma.crawlerDeviceOverride.findMany().catch(() => []);
@@ -502,6 +513,7 @@ async function run() {
         }).catch(() => {});
         process.exit(1);
     } finally {
+        releaseCrawlLock(crawlerDir, lockToken);
         await prisma.$disconnect();
     }
 }

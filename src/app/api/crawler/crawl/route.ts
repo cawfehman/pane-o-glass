@@ -5,6 +5,7 @@ import { logAudit } from "@/lib/audit";
 import { ensureSitesExistFromDevices } from "@/lib/sites";
 import { hasPermission } from "@/app/actions/permissions";
 import { invalidateCrawlerSnapshotCache } from "@/lib/crawlerSnapshotCache";
+import { acquireCrawlLock, releaseCrawlLock } from "@/lib/crawler/crawl-lock";
 import { spawn, execFile } from "child_process";
 import { promisify } from "util";
 import fs from "fs";
@@ -555,6 +556,15 @@ async function persistLatestSnapshot(
 }
 
 export async function POST(request: NextRequest) {
+    let lockCrawlerDir: string | null = null;
+    let lockToken: string | null = null;
+    const releaseLockOnce = () => {
+        if (lockCrawlerDir && lockToken) {
+            releaseCrawlLock(lockCrawlerDir, lockToken);
+            lockToken = null;
+        }
+    };
+
     try {
         const session = await auth();
         const role = (session?.user as any)?.role || 'USER';
@@ -578,6 +588,20 @@ export async function POST(request: NextRequest) {
         const allowTelnet = Boolean(body.allowTelnet);
 
         const crawlerDir = path.join(process.cwd(), "services", "crawler");
+        const lockResult = acquireCrawlLock(crawlerDir, userName, "gui", seeds);
+        if (!lockResult.acquired) {
+            const holder = lockResult.holder;
+            const startedWhen = holder?.startedAt ? new Date(holder.startedAt).toLocaleTimeString() : "recently";
+            const who = holder ? `${holder.startedBy} (${holder.source.toUpperCase()})` : "another process";
+            return NextResponse.json(
+                {
+                    error: `A network crawl is already running — started by ${who} at ${startedWhen}. Please wait for it to finish before starting another.`
+                },
+                { status: 409 }
+            );
+        }
+        lockCrawlerDir = crawlerDir;
+        lockToken = lockResult.lock.token;
         const pythonBin = await resolvePythonCommand();
 
         const args = ["main.py", "crawl"];
@@ -743,6 +767,8 @@ export async function POST(request: NextRequest) {
                         proc.kill();
                     } catch {
                         // ignore
+                    } finally {
+                        releaseLockOnce();
                     }
                 });
 
@@ -774,6 +800,7 @@ export async function POST(request: NextRequest) {
                         const errLogFile = path.join(runsDir, `crawl_error_${Date.now()}.log`);
                         fs.writeFileSync(errLogFile, runLogLines.join("\n"), "utf-8");
                     } catch {}
+                    releaseLockOnce();
                     try { controller.close(); } catch {}
                 });
 
@@ -787,6 +814,7 @@ export async function POST(request: NextRequest) {
                             const errLogFile = path.join(runsDir, `crawl_error_${Date.now()}.log`);
                             fs.writeFileSync(errLogFile, runLogLines.join("\n"), "utf-8");
                         } catch {}
+                        releaseLockOnce();
                         try { controller.close(); } catch {}
                         return;
                     }
@@ -836,6 +864,7 @@ export async function POST(request: NextRequest) {
                             fs.writeFileSync(fallbackLogFile, runLogLines.join("\n"), "utf-8");
                         } catch {}
                     } finally {
+                        releaseLockOnce();
                         try { controller.close(); } catch {}
                     }
                 });
@@ -850,6 +879,7 @@ export async function POST(request: NextRequest) {
             }
         });
     } catch (error: any) {
+        releaseLockOnce();
         console.error("Failed to execute network crawl:", error);
         return NextResponse.json({
             error: `Crawl execution failed: ${error.message || String(error)}`
