@@ -14,11 +14,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from netcrawl.models import (
+    ARPEntry,
     CDPNeighbor,
     Device,
     DeviceRole,
     DeviceStatus,
     Interface,
+    MACEntry,
     Route,
     SiteInfo,
     VLAN,
@@ -583,6 +585,43 @@ class MerakiCrawlerEnricher:
                         )
                     )
 
+        # Collect connected endpoint IP -> MAC -> Switchport sightings for 30-day IPAM & Path Tracer
+        arp_table: List[ARPEntry] = []
+        mac_table: List[MACEntry] = []
+        if product_type in ("switch", "appliance"):
+            try:
+                raw_clients = self._get_json(f"/devices/{serial}/clients?timespan=86400") or []
+                if isinstance(raw_clients, list):
+                    for cl in raw_clients:
+                        if not isinstance(cl, dict):
+                            continue
+                        cl_ip = str(cl.get("ip") or "").strip()
+                        cl_mac = str(cl.get("mac") or "").strip()
+                        cl_vlan = str(cl.get("vlan") or "").strip() or None
+                        cl_port_raw = cl.get("switchport")
+                        cl_port = f"Port {cl_port_raw}" if cl_port_raw is not None and str(cl_port_raw).strip() else None
+
+                        if cl_mac and cl_port:
+                            mac_table.append(
+                                MACEntry(
+                                    vlan=cl_vlan,
+                                    mac_address=cl_mac,
+                                    port=cl_port,
+                                    entry_type="MERAKI_CLIENT",
+                                )
+                            )
+                        if cl_ip and cl_mac:
+                            arp_table.append(
+                                ARPEntry(
+                                    ip_address=cl_ip,
+                                    mac_address=cl_mac,
+                                    interface=cl_port or (f"Vlan{cl_vlan}" if cl_vlan else "unknown"),
+                                    age="0",
+                                )
+                            )
+            except Exception as client_err:
+                logger.debug("Meraki client poll skipped for %s: %s", serial, client_err)
+
         elapsed_ms = int((time.time() - t0) * 1000)
         site_info = derive_meraki_site_info(
             org_id=record["organizationId"],
@@ -615,5 +654,7 @@ class MerakiCrawlerEnricher:
             vlans=list(vlans_map.values()),
             cdp_neighbors=cdp_neighbors,
             lldp_neighbors=lldp_neighbors,
+            arp_table=arp_table,
+            mac_table=mac_table,
             protocol="meraki_api",
         )
