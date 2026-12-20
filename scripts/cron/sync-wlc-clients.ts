@@ -1,0 +1,285 @@
+/**
+ * Lightweight 30-Minute WLC Wireless Client Sync
+ * Walks Cisco AireOS / Catalyst 9800 AIRESPACE-WIRELESS-MIB via snmpbulkwalk
+ * and records IP -> MAC -> AP Name -> SSID -> Site/Floor into CrawlerIpSighting (30-day rolling retention).
+ *
+ * Smart daily deduplication: updates seenAt if the same IP+MAC+AP+SSID was already seen today;
+ * inserts a new row whenever a device roams to a different AP/SSID or on a new day.
+ */
+import dotenv from "dotenv";
+dotenv.config();
+import { hydrateEncryptedEnv } from "@/lib/env-cipher";
+hydrateEncryptedEnv();
+
+import { execFile } from "child_process";
+import { promisify } from "util";
+import { prisma } from "@/lib/prisma";
+
+const execFileAsync = promisify(execFile);
+
+interface WlcTarget {
+    name: string;
+    ip: string;
+}
+
+function cleanEnv(val?: string): string {
+    return (val || "").replace(/^["']|["']$/g, "").trim();
+}
+
+function oidSuffixToMac(oid: string, prefix: string): string | null {
+    const cleanOid = oid.startsWith(".") ? oid : `.${oid}`;
+    const cleanPrefix = prefix.startsWith(".") ? prefix : `.${prefix}`;
+    if (!cleanOid.startsWith(cleanPrefix + ".")) return null;
+    const suffix = cleanOid.slice(cleanPrefix.length + 1).split(".");
+    if (suffix.length < 6) return null;
+    const octets = suffix.slice(-6).map(n => parseInt(n, 10));
+    if (octets.some(n => isNaN(n) || n < 0 || n > 255)) return null;
+    return octets.map(n => n.toString(16).padStart(2, "0")).join(":");
+}
+
+function parseHexMacValue(raw: string): string | null {
+    const clean = raw.replace(/^["']|["']$/g, "").trim();
+    const hex = clean.replace(/[^a-fA-F0-9]/g, "").toLowerCase();
+    if (hex.length === 12) {
+        return hex.match(/.{1,2}/g)!.join(":");
+    }
+    return null;
+}
+
+function deriveSiteAndIdfFromAp(apName?: string | null): { site: string | null; idf: string | null } {
+    if (!apName) return { site: null, idf: null };
+    const clean = apName.split(".")[0].trim();
+    const parts = clean.split(/[-_]/).filter(Boolean);
+    if (parts.length >= 2 && parts[0].length >= 2 && parts[0].length <= 5) {
+        return {
+            site: parts[0].slice(0, 4).toUpperCase(),
+            idf: parts[1].slice(0, 6).toUpperCase()
+        };
+    }
+    if (clean.length >= 3) {
+        return { site: clean.slice(0, 3).toUpperCase(), idf: "WIFI" };
+    }
+    return { site: null, idf: "WIFI" };
+}
+
+async function snmpWalkOid(ip: string, community: string, oid: string): Promise<Array<{ oid: string; value: string }>> {
+    try {
+        const { stdout } = await execFileAsync(
+            "snmpbulkwalk",
+            ["-v2c", "-c", community, "-Cr25", "-t", "4", "-r", "1", "-Onq", ip, oid],
+            { maxBuffer: 32 * 1024 * 1024, timeout: 45000 }
+        );
+        const results: Array<{ oid: string; value: string }> = [];
+        for (const line of stdout.split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (!trimmed || trimmed.includes("No Such Object") || trimmed.includes("No Such Instance")) continue;
+            const firstSpace = trimmed.indexOf(" ");
+            if (firstSpace === -1) continue;
+            const k = trimmed.slice(0, firstSpace).trim();
+            const v = trimmed.slice(firstSpace + 1).trim().replace(/^"|"$/g, "");
+            results.push({ oid: k, value: v });
+        }
+        return results;
+    } catch (err: any) {
+        console.warn(`[WLC-SYNC] Walk failed for ${ip} (${oid}): ${err?.message || err}`);
+        return [];
+    }
+}
+
+async function pollController(ctrl: WlcTarget, community: string) {
+    const OID_AP_NAME = ".1.3.6.1.4.1.14179.2.2.1.1.3";
+    const OID_CL_IP = ".1.3.6.1.4.1.14179.2.1.4.1.2";
+    const OID_CL_AP_MAC = ".1.3.6.1.4.1.14179.2.1.4.1.4";
+    const OID_CL_SSID = ".1.3.6.1.4.1.14179.2.1.4.1.7";
+    const OID_CL_INTF = ".1.3.6.1.4.1.14179.2.1.4.1.27";
+
+    const [apRows, ipRows, apMacRows, ssidRows, intfRows] = await Promise.all([
+        snmpWalkOid(ctrl.ip, community, OID_AP_NAME),
+        snmpWalkOid(ctrl.ip, community, OID_CL_IP),
+        snmpWalkOid(ctrl.ip, community, OID_CL_AP_MAC),
+        snmpWalkOid(ctrl.ip, community, OID_CL_SSID),
+        snmpWalkOid(ctrl.ip, community, OID_CL_INTF)
+    ]);
+
+    const apNameByMac = new Map<string, string>();
+    for (const r of apRows) {
+        const mac = oidSuffixToMac(r.oid, OID_AP_NAME);
+        if (mac && r.value) apNameByMac.set(mac, r.value.trim());
+    }
+
+    const clApMac = new Map<string, string>();
+    for (const r of apMacRows) {
+        const mac = oidSuffixToMac(r.oid, OID_CL_AP_MAC);
+        const apMac = parseHexMacValue(r.value);
+        if (mac && apMac) clApMac.set(mac, apMac);
+    }
+
+    const clSsid = new Map<string, string>();
+    for (const r of ssidRows) {
+        const mac = oidSuffixToMac(r.oid, OID_CL_SSID);
+        if (mac && r.value) clSsid.set(mac, r.value.trim());
+    }
+
+    const clIntf = new Map<string, string>();
+    for (const r of intfRows) {
+        const mac = oidSuffixToMac(r.oid, OID_CL_INTF);
+        if (mac && r.value) clIntf.set(mac, r.value.trim());
+    }
+
+    const clients: Array<{
+        ip: string;
+        mac: string;
+        wlcName: string;
+        apName: string | null;
+        ssid: string | null;
+        wlcIntf: string | null;
+        site: string | null;
+        idf: string | null;
+    }> = [];
+
+    const ipv4Re = /^(\d{1,3}\.){3}\d{1,3}$/;
+    for (const r of ipRows) {
+        const ip = r.value.trim();
+        if (!ip || ip === "0.0.0.0" || !ipv4Re.test(ip)) continue;
+        const mac = oidSuffixToMac(r.oid, OID_CL_IP);
+        if (!mac) continue;
+        const apMac = clApMac.get(mac);
+        const apName = (apMac ? apNameByMac.get(apMac) : null) || null;
+        const ssid = clSsid.get(mac) || null;
+        const wlcIntf = clIntf.get(mac) || null;
+        const { site, idf } = deriveSiteAndIdfFromAp(apName);
+        clients.push({ ip, mac, wlcName: ctrl.name, apName, ssid, wlcIntf, site, idf });
+    }
+
+    return { apCount: apNameByMac.size, clients };
+}
+
+async function run() {
+    const startMs = Date.now();
+    const community = cleanEnv(process.env.WLC_SNMP_COMMUNITY);
+    if (!community) {
+        console.error("[WLC-SYNC] Missing WLC_SNMP_COMMUNITY in .env — aborting.");
+        process.exit(1);
+    }
+
+    const controllers: WlcTarget[] = [];
+    const campusIp = cleanEnv(process.env.WLC_CAMPUS_IP);
+    const ambIp = cleanEnv(process.env.WLC_AMB_IP);
+    const wlc9800Ip = cleanEnv(process.env.WLC_9800_IP);
+    if (campusIp) controllers.push({ name: "KEL-2MC-WLC-CAMPUS", ip: campusIp });
+    if (ambIp) controllers.push({ name: "KEL-2MC-WLC-AMB", ip: ambIp });
+    if (wlc9800Ip) controllers.push({ name: "WLC-AMB-9800", ip: wlc9800Ip });
+
+    if (controllers.length === 0) {
+        console.warn("[WLC-SYNC] No WLC IPs configured in .env.");
+        process.exit(0);
+    }
+
+    try {
+        const latestSnap = await prisma.crawlSnapshot.findFirst({
+            orderBy: { snapshotNumber: "desc" },
+            select: { id: true, snapshotNumber: true }
+        });
+        if (!latestSnap) {
+            console.warn("[WLC-SYNC] No CrawlSnapshot exists yet — run an initial network crawl first.");
+            process.exit(0);
+        }
+
+        const results = await Promise.all(controllers.map(c => pollController(c, community)));
+        const allClients = results.flatMap(r => r.clients);
+        const totalAps = results.reduce((sum, r) => sum + r.apCount, 0);
+
+        const now = new Date();
+        const startOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+
+        // Load today's existing WIRELESS sightings so we only insert new devices or AP roams
+        const todayExisting = await prisma.crawlerIpSighting.findMany({
+            where: {
+                recordType: "WIRELESS",
+                seenAt: { gte: startOfToday }
+            },
+            select: { id: true, ipAddress: true, macAddress: true, accessSwitch: true, accessPort: true }
+        });
+
+        const existingMap = new Map<string, string>();
+        for (const row of todayExisting) {
+            const key = `${row.ipAddress}|${row.macAddress || ""}|${row.accessSwitch || ""}|${row.accessPort || ""}`;
+            existingMap.set(key, row.id);
+        }
+
+        const toInsert: any[] = [];
+        const toTouchIds: string[] = [];
+        const batchSeen = new Set<string>();
+
+        for (const cl of allClients) {
+            const accessSwitch = cl.apName || cl.wlcName;
+            const accessPort = cl.ssid ? `SSID: ${cl.ssid}` : "Wireless";
+            const key = `${cl.ip}|${cl.mac}|${accessSwitch}|${accessPort}`;
+            if (batchSeen.has(key)) continue;
+            batchSeen.add(key);
+
+            const existingId = existingMap.get(key);
+            if (existingId) {
+                toTouchIds.push(existingId);
+            } else {
+                toInsert.push({
+                    snapshotId: latestSnap.id,
+                    snapshotNumber: latestSnap.snapshotNumber,
+                    seenAt: now,
+                    ipAddress: cl.ip,
+                    macAddress: cl.mac,
+                    recordType: "WIRELESS",
+                    subnetCidr: `${cl.ip.split(".").slice(0, 3).join(".")}.0/24`,
+                    vlanId: cl.wlcIntf || "WIFI",
+                    vlanDescription: cl.ssid ? `Wireless SSID: ${cl.ssid}` : "Wireless Client",
+                    gatewaySwitch: cl.wlcName,
+                    gatewayInterface: cl.wlcIntf || "Wireless",
+                    accessSwitch,
+                    accessPort,
+                    site: cl.site || "KEL",
+                    idf: cl.idf || "WIFI"
+                });
+            }
+        }
+
+        const BATCH = 1000;
+        for (let i = 0; i < toInsert.length; i += BATCH) {
+            await prisma.crawlerIpSighting.createMany({ data: toInsert.slice(i, i + BATCH) });
+        }
+
+        for (let i = 0; i < toTouchIds.length; i += BATCH) {
+            await prisma.crawlerIpSighting.updateMany({
+                where: { id: { in: toTouchIds.slice(i, i + BATCH) } },
+                data: { seenAt: now }
+            });
+        }
+
+        // Prune wireless sightings older than 30 days
+        const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+        await prisma.crawlerIpSighting.deleteMany({
+            where: { recordType: "WIRELESS", seenAt: { lt: thirtyDaysAgo } }
+        }).catch(() => {});
+
+        const elapsedSec = ((Date.now() - startMs) / 1000).toFixed(1);
+        const msg = `Synced ${allClients.length} wireless clients across ${totalAps} APs (${toInsert.length} new/roamed, ${toTouchIds.length} refreshed) in ${elapsedSec}s.`;
+        console.log(`[${now.toISOString()}] [WLC-SYNC] ${msg}`);
+
+        await prisma.backgroundJob.upsert({
+            where: { name: "WLC Wireless IP Sync" },
+            create: { name: "WLC Wireless IP Sync", lastRun: now, status: "SUCCESS", message: msg },
+            update: { lastRun: now, status: "SUCCESS", message: msg }
+        });
+    } catch (err: any) {
+        console.error("[WLC-SYNC] Error:", err);
+        await prisma.backgroundJob.upsert({
+            where: { name: "WLC Wireless IP Sync" },
+            create: { name: "WLC Wireless IP Sync", lastRun: new Date(), status: "FAILURE", message: err?.message || "WLC sync failed" },
+            update: { lastRun: new Date(), status: "FAILURE", message: err?.message || "WLC sync failed" }
+        }).catch(() => {});
+        process.exit(1);
+    } finally {
+        await prisma.$disconnect();
+    }
+}
+
+run();

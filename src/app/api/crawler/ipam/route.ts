@@ -210,11 +210,13 @@ export async function GET(request: NextRequest) {
 
         const latestIpsSet = new Set<string>();
         const uniqueMacsSet = new Set<string>();
+        const wirelessUniqueIps = new Set<string>();
 
         for (const row of allWindowSightings) {
             const isLatest = latestSnap ? row.snapshotId === latestSnap.id : false;
             if (isLatest) latestIpsSet.add(row.ipAddress);
             if (row.macAddress) uniqueMacsSet.add(row.macAddress);
+            if (row.recordType === "WIRELESS") wirelessUniqueIps.add(row.ipAddress);
 
             // Subnet rollup
             if (row.subnetCidr) {
@@ -391,6 +393,7 @@ export async function GET(request: NextRequest) {
                 activeIpsLatest: latestIpsSet.size,
                 uniqueIpsWindow: ipAgg.size,
                 uniqueMacsWindow: uniqueMacsSet.size,
+                wirelessClientIpsWindow: wirelessUniqueIps.size,
                 vpnClientIpsWindow: vpnUniqueIps.size,
                 totalSightings: allWindowSightings.length + vpnEvents.length,
                 snapshotsCovered: recentSnapshots.length

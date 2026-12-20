@@ -56,7 +56,7 @@ export default function IpamExplorerPanel({
     onInspectSwitch
 }: IpamExplorerPanelProps) {
     const [subView, setSubView] = useState<"subnets" | "ips">("subnets");
-    const [recordTypeFilter, setRecordTypeFilter] = useState<"ALL" | "ARP" | "SVI" | "VPN_CLIENT">("ALL");
+    const [recordTypeFilter, setRecordTypeFilter] = useState<"ALL" | "ARP" | "SVI" | "WIRELESS" | "VPN_CLIENT">("ALL");
     const [timeWindow, setTimeWindow] = useState<"latest" | "24h" | "7d" | "30d">("30d");
     const [selectedSnapshotId, setSelectedSnapshotId] = useState<string>("");
     const [selectedSubnet, setSelectedSubnet] = useState<string | null>(null);
@@ -71,6 +71,7 @@ export default function IpamExplorerPanel({
         activeIpsLatest: 0,
         uniqueIpsWindow: 0,
         uniqueMacsWindow: 0,
+        wirelessClientIpsWindow: 0,
         vpnClientIpsWindow: 0,
         totalSightings: 0,
         snapshotsCovered: 0
@@ -287,7 +288,7 @@ export default function IpamExplorerPanel({
                 </div>
 
                 {/* KPI Strip */}
-                <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5">
+                <div className="grid grid-cols-2 md:grid-cols-6 gap-2.5">
                     <div className="px-3 py-2 rounded-xl bg-slate-900/80 border border-slate-800">
                         <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Discovered Subnets</div>
                         <div className="text-lg font-bold text-white font-mono">{summary.totalSubnets.toLocaleString()}</div>
@@ -304,6 +305,15 @@ export default function IpamExplorerPanel({
                         <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Unique MACs</div>
                         <div className="text-lg font-bold text-purple-300 font-mono">{summary.uniqueMacsWindow.toLocaleString()}</div>
                     </div>
+                    <button
+                        type="button"
+                        onClick={() => { setSubView("ips"); setRecordTypeFilter("WIRELESS"); setPage(1); }}
+                        className="text-left px-3 py-2 rounded-xl bg-slate-900/80 hover:bg-sky-950/50 border border-sky-800/50 transition cursor-pointer"
+                        title="Click to filter WLC Wireless client IPs (AP & SSID)"
+                    >
+                        <div className="text-[10px] uppercase tracking-wider text-sky-300 font-bold">Wireless (WLC)</div>
+                        <div className="text-lg font-bold text-sky-300 font-mono">{(summary.wirelessClientIpsWindow || 0).toLocaleString()}</div>
+                    </button>
                     <button
                         type="button"
                         onClick={() => { setSubView("ips"); setRecordTypeFilter("VPN_CLIENT"); setPage(1); }}
@@ -348,6 +358,7 @@ export default function IpamExplorerPanel({
                                 {([
                                     { id: "ALL", label: "All" },
                                     { id: "ARP", label: "LAN / ARP" },
+                                    { id: "WIRELESS", label: "Wireless" },
                                     { id: "SVI", label: "SVI / Intf" },
                                     { id: "VPN_CLIENT", label: "Remote VPN" }
                                 ] as const).map(t => (
