@@ -234,7 +234,7 @@ export default function SiteInventoryManager({
                 setExpandedFolders(prev => ({ ...prev, ...folderUpdates }));
             }
             setExpandedSites(prev => ({ ...prev, [site]: true }));
-            setExpandedIdfs(prev => ({ ...prev, [`${site}::${idf}`]: true }));
+            setExpandedIdfs(prev => ({ ...prev, [`${site}:${idf}`]: true }));
         }
         if (onFocusDeviceHandled) onFocusDeviceHandled();
     }, [focusDeviceHostname, devices, siteDirectory, onFocusDeviceHandled]);
@@ -428,14 +428,75 @@ export default function SiteInventoryManager({
     }, [siteMap, declaredFolders, localFolderOverrides]);
 
     // Auto-expand default items on initial load
-    useEffect(() => {
-        if (selectedEntity.type === "site") {
-            setExpandedSites(prev => ({ ...prev, [selectedEntity.siteCode]: true }));
+    // Compute full ancestor path (Folder -> Site -> IDF) for whatever is currently shown in the details pane
+    const activeAncestry = useMemo(() => {
+        const folderPaths = new Set<string>();
+        let siteCode: string | null = null;
+        let idfKey: string | null = null;
+
+        const addFolderChain = (fp?: string | null) => {
+            if (!fp) return;
+            const parts = fp.split("/").filter(Boolean);
+            let acc = "";
+            for (const p of parts) {
+                acc = acc ? `${acc}/${p}` : p;
+                folderPaths.add(acc);
+            }
+        };
+
+        if (selectedEntity.type === "folder") {
+            addFolderChain(selectedEntity.folderPath);
+        } else if (selectedEntity.type === "site") {
+            siteCode = selectedEntity.siteCode;
+            const meta = siteDirectory[siteCode] || siteDirectory[siteCode.toUpperCase()];
+            addFolderChain(meta?.folderPath);
         } else if (selectedEntity.type === "idf") {
-            setExpandedSites(prev => ({ ...prev, [selectedEntity.siteCode]: true }));
-            setExpandedIdfs(prev => ({ ...prev, [`${selectedEntity.siteCode}:${selectedEntity.idfCode}`]: true }));
+            siteCode = selectedEntity.siteCode;
+            idfKey = `${selectedEntity.siteCode}:${selectedEntity.idfCode}`;
+            const meta = siteDirectory[siteCode] || siteDirectory[siteCode.toUpperCase()];
+            addFolderChain(meta?.folderPath);
+        } else if (selectedEntity.type === "device") {
+            const dev = devices.find(d => String(d.hostname || "").toLowerCase() === selectedEntity.hostname.toLowerCase());
+            if (dev) {
+                const parsed = parseDeviceSiteAndIdf(dev.hostname, dev.siteOverride || dev.site, dev.idfOverride || dev.idf);
+                siteCode = parsed.site;
+                idfKey = `${parsed.site}:${parsed.idf}`;
+                const meta = siteDirectory[siteCode] || siteDirectory[siteCode.toUpperCase()];
+                addFolderChain(meta?.folderPath);
+            }
         }
-    }, [selectedEntity]);
+
+        return { folderPaths, siteCode, idfKey };
+    }, [selectedEntity, devices, siteDirectory]);
+
+    // Auto-expand parent containers (Folder -> Site -> IDF) and scroll active item into view whenever details pane changes
+    useEffect(() => {
+        if (activeAncestry.folderPaths.size > 0) {
+            setExpandedFolders(prev => {
+                const next = { ...prev };
+                for (const fp of activeAncestry.folderPaths) next[fp] = true;
+                return next;
+            });
+        }
+        if (activeAncestry.siteCode) {
+            const sc = activeAncestry.siteCode;
+            setExpandedSites(prev => (prev[sc] ? prev : { ...prev, [sc]: true }));
+        }
+        if (activeAncestry.idfKey) {
+            const ik = activeAncestry.idfKey;
+            setExpandedIdfs(prev => (prev[ik] ? prev : { ...prev, [ik]: true }));
+        }
+
+        const raf = requestAnimationFrame(() => {
+            try {
+                const el = document.querySelector('[data-inventory-tree-active="true"]');
+                if (el && typeof el.scrollIntoView === "function") {
+                    el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+                }
+            } catch {}
+        });
+        return () => cancelAnimationFrame(raf);
+    }, [activeAncestry]);
 
     // Handle Quick Node Override Save
     const handleSaveNodeOverride = async (canonicalHost: string) => {
@@ -889,11 +950,14 @@ export default function SiteInventoryManager({
                                 setDragOverTarget(null);
                             }}
                             onDrop={(e) => handleDropOnFolder(e, node.fullPath)}
+                            data-inventory-tree-active={selectedEntity.type === "folder" && selectedEntity.folderPath === node.fullPath ? "true" : undefined}
                             className={`flex items-center justify-between pr-2 py-1.5 rounded-lg text-xs cursor-pointer transition ${
                                 isDragOverFolder
                                     ? "bg-emerald-600/30 text-emerald-200 ring-2 ring-emerald-400 font-bold shadow-lg"
                                     : selectedEntity.type === "folder" && selectedEntity.folderPath === node.fullPath
                                     ? "bg-blue-600/20 text-blue-300 font-semibold border border-blue-500/30"
+                                    : activeAncestry.folderPaths.has(node.fullPath)
+                                    ? "bg-blue-950/35 text-blue-200 border-l-2 border-blue-400/70"
                                     : "hover:bg-slate-800/60 text-slate-300"
                             }`}
                             style={{ paddingLeft: `${folderIndent}px` }}
@@ -996,11 +1060,14 @@ export default function SiteInventoryManager({
                                         onClick={() => {
                                             setSelectedEntity({ type: "site", siteCode: siteEntry.siteCode });
                                         }}
+                                        data-inventory-tree-active={isSiteSelected ? "true" : undefined}
                                         className={`group flex items-center justify-between pr-2 py-1.5 rounded-lg text-xs cursor-pointer transition ${
                                             isDragOverSite
                                                 ? "bg-blue-600/30 text-white ring-2 ring-blue-400 font-bold shadow-lg"
                                                 : isSiteSelected
                                                 ? "bg-blue-600/25 text-white border border-blue-500/50 shadow-sm"
+                                                : activeAncestry.siteCode === siteEntry.siteCode
+                                                ? "bg-blue-950/40 text-blue-200 border border-blue-500/35"
                                                 : "hover:bg-slate-800/60 text-slate-200 border border-transparent"
                                         }`}
                                         style={{ paddingLeft: `${siteIndent}px` }}
@@ -1120,11 +1187,14 @@ export default function SiteInventoryManager({
                                                             }}
                                                             onDrop={(e) => handleDropOnIdf(e, siteEntry.siteCode, idfCode)}
                                                             onClick={() => setSelectedEntity({ type: "idf", siteCode: siteEntry.siteCode, idfCode })}
+                                                            data-inventory-tree-active={isIdfSelected ? "true" : undefined}
                                                             className={`group relative flex items-center justify-between pr-2 py-1 rounded-md text-[11px] cursor-pointer transition ${
                                                                 isDragOverIdf
                                                                     ? "bg-cyan-600/30 text-cyan-200 ring-2 ring-cyan-400 font-bold shadow-lg"
                                                                     : isIdfSelected
                                                                     ? "bg-blue-500/20 text-blue-300 font-semibold border border-blue-500/40"
+                                                                    : activeAncestry.idfKey === idfKey
+                                                                    ? "bg-blue-950/40 text-blue-200 border border-blue-500/35"
                                                                     : "hover:bg-slate-800/50 text-slate-300 border border-transparent"
                                                             }`}
                                                             style={{ paddingLeft: `${idfIndent}px` }}
@@ -1233,6 +1303,7 @@ export default function SiteInventoryManager({
                                                                                 setDragOverTarget(null);
                                                                             }}
                                                                             onClick={() => setSelectedEntity({ type: "device", hostname: dev.hostname })}
+                                                                            data-inventory-tree-active={isDevSelected ? "true" : undefined}
                                                                             className={`group relative flex items-center justify-between pr-2 py-1 rounded text-[11px] cursor-pointer transition ${
                                                                                 isDevSelected
                                                                                     ? "bg-blue-600 text-white font-medium shadow-sm"
