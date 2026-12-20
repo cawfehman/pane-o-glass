@@ -937,6 +937,9 @@ export default function TopologyGraph({
         if (!el) return;
 
         const handleWheel = (e: WheelEvent) => {
+            if ((e.target as HTMLElement)?.closest?.('[data-stop-canvas-wheel="true"]')) {
+                return;
+            }
             e.preventDefault();
             const svg = el.querySelector("svg");
             if (!svg) return;
@@ -5023,7 +5026,11 @@ export default function TopologyGraph({
                 {/* Blank Canvas Quick-Builder Overlay (Dismissible — click X or Keep Blank to use raw grid) */}
                 {filteredDevices.length === 0 && unifiedDevices.length > 0 && !dismissedBlankOverlay && (
                     <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none p-6">
-                        <div className="pointer-events-auto w-full max-w-lg bg-slate-900/95 backdrop-blur-md border border-slate-700/80 rounded-2xl shadow-2xl p-6 space-y-4">
+                        <div
+                            data-stop-canvas-wheel="true"
+                            onWheel={(e) => e.stopPropagation()}
+                            className="pointer-events-auto w-full max-w-lg bg-slate-900/95 backdrop-blur-md border border-slate-700/80 rounded-2xl shadow-2xl p-6 space-y-4"
+                        >
                             <div className="flex items-start justify-between gap-3">
                                 <div className="flex items-center gap-3">
                                     <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 shrink-0">
@@ -5060,7 +5067,51 @@ export default function TopologyGraph({
                             </div>
 
                             {blankCanvasSearch.trim().length > 0 ? (
-                                <div className="max-h-52 overflow-y-auto custom-scrollbar divide-y divide-slate-800/80 border border-slate-800 rounded-xl bg-slate-950/70">
+                                <div className="max-h-60 overflow-y-auto custom-scrollbar divide-y divide-slate-800/80 border border-slate-800 rounded-xl bg-slate-950/70">
+                                    {/* Matching Sites / Groups First */}
+                                    {uniqueSites
+                                        .filter(siteCode => {
+                                            const q = blankCanvasSearch.trim().toLowerCase();
+                                            const meta = siteDirectory[siteCode] || siteDirectory[siteCode.toUpperCase()];
+                                            return (
+                                                siteCode.toLowerCase().includes(q) ||
+                                                (meta?.name || "").toLowerCase().includes(q) ||
+                                                (meta?.folderPath || "").toLowerCase().includes(q)
+                                            );
+                                        })
+                                        .slice(0, 8)
+                                        .map(siteCode => {
+                                            const meta = siteDirectory[siteCode] || siteDirectory[siteCode.toUpperCase()];
+                                            const count = unifiedDevices.filter(d => parseDeviceSiteAndIdf(d.hostname, d.site, d.idf).site === siteCode).length;
+                                            return (
+                                                <button
+                                                    key={`site-${siteCode}`}
+                                                    type="button"
+                                                    onClick={() => handleAddSiteToCanvas(siteCode)}
+                                                    className="w-full px-3 py-2 flex items-center justify-between bg-blue-950/25 hover:bg-blue-950/50 transition text-left cursor-pointer"
+                                                >
+                                                    <div className="flex items-center gap-2 min-w-0">
+                                                        <Building2 className="w-4 h-4 text-blue-400 shrink-0" />
+                                                        <div className="min-w-0">
+                                                            <div className="text-xs font-mono font-bold text-blue-200 flex items-center gap-1.5">
+                                                                <span>{siteCode}</span>
+                                                                {meta?.name && meta.name !== siteCode && (
+                                                                    <span className="font-sans font-normal text-slate-300 truncate">— {meta.name}</span>
+                                                                )}
+                                                            </div>
+                                                            <div className="text-[11px] font-mono text-slate-400">
+                                                                Site Group • {count} switch{count === 1 ? "" : "es"}{meta?.folderPath ? ` • ${meta.folderPath}` : ""}
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                    <span className="px-2 py-0.5 rounded-lg bg-blue-500/20 text-blue-300 border border-blue-500/40 text-[11px] font-semibold shrink-0">
+                                                        + Add Site
+                                                    </span>
+                                                </button>
+                                            );
+                                        })}
+
+                                    {/* Matching Individual Switches */}
                                     {unifiedDevices
                                         .filter(d => {
                                             const q = blankCanvasSearch.trim().toLowerCase();
@@ -5080,13 +5131,13 @@ export default function TopologyGraph({
                                                     onClick={() => handleAddDeviceToCanvas(canon)}
                                                     className="w-full px-3 py-2 flex items-center justify-between hover:bg-slate-800/80 transition text-left cursor-pointer"
                                                 >
-                                                    <div>
-                                                        <div className="text-xs font-mono font-bold text-slate-100">{canon}</div>
+                                                    <div className="min-w-0">
+                                                        <div className="text-xs font-mono font-bold text-slate-100 truncate">{canon}</div>
                                                         <div className="text-[11px] font-mono text-slate-400">
                                                             {d.ipAddress || "No IP"} • {d.site || "UNK"} • {d.role || "Switch"}
                                                         </div>
                                                     </div>
-                                                    <span className="px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[11px] font-semibold">
+                                                    <span className="px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[11px] font-semibold shrink-0">
                                                         + Add
                                                     </span>
                                                 </button>
@@ -5183,7 +5234,7 @@ export default function TopologyGraph({
                     {/* Canvas Background Grid */}
                     <rect width="100%" height="100%" fill="url(#grid-pattern)" />
 
-                    <g ref={viewportRef} transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
+                    <g ref={viewportRef} style={{ display: filteredDevices.length === 0 ? "none" : undefined }} transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
                         {/* 1A. RENDER MULTI-SITE CLUSTER ENCLOSURES (Campus / Hub Constellations & Folder Groups) */}
                         {layoutMode === "container" && siteClusters.filter(c => !c.isSingle).map((cluster) => {
                             const isFolder = cluster.id.startsWith("folder-");
