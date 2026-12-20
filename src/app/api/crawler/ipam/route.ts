@@ -45,7 +45,7 @@ export async function GET(request: NextRequest) {
 
         const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
 
-        // 1. If specific IP or MAC timeline requested, return full 30-day chronological sightings
+        // 1. If specific IP or MAC timeline requested, return full 30-day chronological sightings (+ VPN client assignments)
         if (ipHistoryQuery || macHistoryQuery) {
             const whereClause: any = { seenAt: { gte: thirtyDaysAgo } };
             if (ipHistoryQuery) whereClause.ipAddress = ipHistoryQuery;
@@ -55,15 +55,60 @@ export async function GET(request: NextRequest) {
                 whereClause.macAddress = colonMac;
             }
 
-            const history = await prisma.crawlerIpSighting.findMany({
-                where: whereClause,
-                orderBy: [{ seenAt: "desc" }, { snapshotNumber: "desc" }],
-                take: 200
+            const [history, vpnHistory] = await Promise.all([
+                prisma.crawlerIpSighting.findMany({
+                    where: whereClause,
+                    orderBy: [{ seenAt: "desc" }, { snapshotNumber: "desc" }],
+                    take: 200
+                }),
+                ipHistoryQuery
+                    ? prisma.vpnEvent.findMany({
+                        where: {
+                            assignedIp: ipHistoryQuery,
+                            createdAt: { gte: thirtyDaysAgo }
+                        },
+                        orderBy: { createdAt: "desc" },
+                        take: 100,
+                        select: {
+                            id: true,
+                            username: true,
+                            sourceIp: true,
+                            assignedIp: true,
+                            vpnStream: true,
+                            vpnType: true,
+                            status: true,
+                            createdAt: true
+                        }
+                    }).catch(() => [])
+                    : Promise.resolve([])
+            ]);
+
+            const latestSnap = await prisma.crawlSnapshot.findFirst({
+                orderBy: { snapshotNumber: "desc" },
+                select: { id: true, snapshotNumber: true }
             });
+
+            const mergedHistory = [
+                ...history,
+                ...vpnHistory.map(v => ({
+                    id: `vpn-${v.id}`,
+                    snapshotId: latestSnap?.id || "",
+                    snapshotNumber: latestSnap?.snapshotNumber || 0,
+                    seenAt: v.createdAt.toISOString(),
+                    ipAddress: v.assignedIp || ipHistoryQuery,
+                    macAddress: `VPN User: ${v.username || "unknown"} (Public: ${v.sourceIp || "—"})`,
+                    recordType: "VPN_CLIENT",
+                    accessSwitch: v.vpnStream || "Remote Access VPN",
+                    accessPort: v.vpnType || "AnyConnect",
+                    gatewaySwitch: v.vpnStream || "Remote Access VPN",
+                    gatewayInterface: v.vpnType || "AnyConnect",
+                    site: (v.vpnStream || "").toLowerCase().includes("wdc") ? "WDC" : "KEL"
+                }))
+            ].sort((a: any, b: any) => new Date(b.seenAt).getTime() - new Date(a.seenAt).getTime());
 
             return NextResponse.json({
                 query: ipHistoryQuery || macHistoryQuery,
-                history
+                history: mergedHistory
             });
         }
 
@@ -79,24 +124,53 @@ export async function GET(request: NextRequest) {
 
         // Determine time/snapshot filter
         const sightingWhere: any = { seenAt: { gte: thirtyDaysAgo } };
+        let vpnStartDate = thirtyDaysAgo;
         if (snapshotIdParam) {
             sightingWhere.snapshotId = snapshotIdParam;
+            const targetSnap = recentSnapshots.find(s => s.id === snapshotIdParam);
+            if (targetSnap) {
+                vpnStartDate = new Date(new Date(targetSnap.timestamp).getTime() - 24 * 60 * 60 * 1000);
+            }
         } else if (windowParam === "latest" && latestSnap) {
             sightingWhere.snapshotId = latestSnap.id;
+            vpnStartDate = new Date(Date.now() - 24 * 60 * 60 * 1000);
         } else if (windowParam === "24h") {
-            sightingWhere.seenAt = { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) };
+            vpnStartDate = new Date(Date.now() - 24 * 60 * 60 * 1000);
+            sightingWhere.seenAt = { gte: vpnStartDate };
         } else if (windowParam === "7d") {
-            sightingWhere.seenAt = { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) };
+            vpnStartDate = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+            sightingWhere.seenAt = { gte: vpnStartDate };
         }
 
         if (subnetFilter) {
             sightingWhere.subnetCidr = subnetFilter;
         }
 
-        const allWindowSightings = await prisma.crawlerIpSighting.findMany({
-            where: sightingWhere,
-            orderBy: [{ seenAt: "desc" }, { snapshotNumber: "desc" }]
-        });
+        const [allWindowSightings, vpnEvents] = await Promise.all([
+            prisma.crawlerIpSighting.findMany({
+                where: sightingWhere,
+                orderBy: [{ seenAt: "desc" }, { snapshotNumber: "desc" }]
+            }),
+            !subnetFilter
+                ? prisma.vpnEvent.findMany({
+                    where: {
+                        assignedIp: { not: null },
+                        status: "SUCCESS",
+                        createdAt: { gte: vpnStartDate }
+                    },
+                    orderBy: { createdAt: "desc" },
+                    take: 5000,
+                    select: {
+                        username: true,
+                        sourceIp: true,
+                        assignedIp: true,
+                        vpnStream: true,
+                        vpnType: true,
+                        createdAt: true
+                    }
+                }).catch(() => [])
+                : Promise.resolve([])
+        ]);
 
         // 3. Aggregate Subnets & Unique IPs
         const subnetAgg = new Map<string, {
@@ -201,6 +275,50 @@ export async function GET(request: NextRequest) {
             }
         }
 
+        // Merge Remote Access VPN assigned tunnel IPs into ipAgg (ordered desc, so first seen is latest user)
+        const vpnUniqueIps = new Set<string>();
+        const oneDayAgoMs = Date.now() - 24 * 60 * 60 * 1000;
+        for (const v of vpnEvents) {
+            const ip = String(v.assignedIp || "").trim();
+            if (!ip) continue;
+            vpnUniqueIps.add(ip);
+            const userTag = v.username ? `VPN: ${v.username}` : "VPN Client";
+            const headend = v.vpnStream || "Remote Access VPN";
+            const vpnSite = headend.toLowerCase().includes("wdc") ? "WDC" : "KEL";
+            const isRecent = v.createdAt.getTime() >= oneDayAgoMs;
+
+            if (!ipAgg.has(ip)) {
+                ipAgg.set(ip, {
+                    ipAddress: ip,
+                    macAddress: userTag,
+                    macsSeen: new Set([userTag]),
+                    portsSeen: new Set([`${headend}:${v.vpnType || "AnyConnect"}`]),
+                    recordType: "VPN_CLIENT",
+                    subnetCidr: `${ip.split(".").slice(0, 3).join(".")}.0/24`,
+                    vlanId: "VPN",
+                    vlanDescription: `Remote Access VPN (${headend})`,
+                    gatewaySwitch: headend,
+                    gatewayInterface: v.vpnType || "AnyConnect",
+                    accessSwitch: headend,
+                    accessPort: v.sourceIp ? `Public ${v.sourceIp}` : (v.vpnType || "AnyConnect"),
+                    site: vpnSite,
+                    idf: "VPN",
+                    firstSeen: v.createdAt,
+                    lastSeen: v.createdAt,
+                    sightingCount: 1,
+                    lastSnapshotId: latestSnap?.id || "",
+                    lastSnapshotNumber: latestSnap?.snapshotNumber || 0,
+                    inLatest: isRecent
+                });
+            } else {
+                const cur = ipAgg.get(ip)!;
+                cur.sightingCount++;
+                if (v.createdAt < cur.firstSeen) cur.firstSeen = v.createdAt;
+                cur.macsSeen.add(userTag);
+                if (isRecent) cur.inLatest = true;
+            }
+        }
+
         let subnets = Array.from(subnetAgg.values()).map(s => {
             const usable = usableHostsForCidr(s.cidr);
             const activeCount = latestSnap && !snapshotIdParam && windowParam !== "latest"
@@ -273,7 +391,8 @@ export async function GET(request: NextRequest) {
                 activeIpsLatest: latestIpsSet.size,
                 uniqueIpsWindow: ipAgg.size,
                 uniqueMacsWindow: uniqueMacsSet.size,
-                totalSightings: allWindowSightings.length,
+                vpnClientIpsWindow: vpnUniqueIps.size,
+                totalSightings: allWindowSightings.length + vpnEvents.length,
                 snapshotsCovered: recentSnapshots.length
             },
             snapshots: recentSnapshots,

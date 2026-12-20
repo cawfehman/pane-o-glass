@@ -56,6 +56,7 @@ export default function IpamExplorerPanel({
     onInspectSwitch
 }: IpamExplorerPanelProps) {
     const [subView, setSubView] = useState<"subnets" | "ips">("subnets");
+    const [recordTypeFilter, setRecordTypeFilter] = useState<"ALL" | "ARP" | "SVI" | "VPN_CLIENT">("ALL");
     const [timeWindow, setTimeWindow] = useState<"latest" | "24h" | "7d" | "30d">("30d");
     const [selectedSnapshotId, setSelectedSnapshotId] = useState<string>("");
     const [selectedSubnet, setSelectedSubnet] = useState<string | null>(null);
@@ -70,6 +71,7 @@ export default function IpamExplorerPanel({
         activeIpsLatest: 0,
         uniqueIpsWindow: 0,
         uniqueMacsWindow: 0,
+        vpnClientIpsWindow: 0,
         totalSightings: 0,
         snapshotsCovered: 0
     });
@@ -144,10 +146,16 @@ export default function IpamExplorerPanel({
         }
     };
 
+    const filteredIps = useMemo(() => {
+        if (recordTypeFilter === "ALL") return ipRecords;
+        if (recordTypeFilter === "SVI") return ipRecords.filter(r => r.recordType === "SVI" || r.recordType === "INTERFACE");
+        return ipRecords.filter(r => r.recordType === recordTypeFilter);
+    }, [ipRecords, recordTypeFilter]);
+
     const paginatedIps = useMemo(() => {
         const start = (page - 1) * limit;
-        return ipRecords.slice(start, start + limit);
-    }, [ipRecords, page, limit]);
+        return filteredIps.slice(start, start + limit);
+    }, [filteredIps, page, limit]);
 
     const handleCopy = (val: string) => {
         navigator.clipboard.writeText(val);
@@ -279,7 +287,7 @@ export default function IpamExplorerPanel({
                 </div>
 
                 {/* KPI Strip */}
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5">
                     <div className="px-3 py-2 rounded-xl bg-slate-900/80 border border-slate-800">
                         <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Discovered Subnets</div>
                         <div className="text-lg font-bold text-white font-mono">{summary.totalSubnets.toLocaleString()}</div>
@@ -293,9 +301,18 @@ export default function IpamExplorerPanel({
                         <div className="text-lg font-bold text-cyan-300 font-mono">{summary.uniqueIpsWindow.toLocaleString()}</div>
                     </div>
                     <div className="px-3 py-2 rounded-xl bg-slate-900/80 border border-slate-800">
-                        <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Unique MACs (Window)</div>
+                        <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Unique MACs</div>
                         <div className="text-lg font-bold text-purple-300 font-mono">{summary.uniqueMacsWindow.toLocaleString()}</div>
                     </div>
+                    <button
+                        type="button"
+                        onClick={() => { setSubView("ips"); setRecordTypeFilter("VPN_CLIENT"); setPage(1); }}
+                        className="text-left px-3 py-2 rounded-xl bg-slate-900/80 hover:bg-indigo-950/50 border border-indigo-800/50 transition cursor-pointer"
+                        title="Click to filter Remote Access VPN assigned client IPs"
+                    >
+                        <div className="text-[10px] uppercase tracking-wider text-indigo-300 font-bold">Remote VPN IPs</div>
+                        <div className="text-lg font-bold text-indigo-300 font-mono">{(summary.vpnClientIpsWindow || 0).toLocaleString()}</div>
+                    </button>
                 </div>
 
                 {/* Sub-view Switcher & Search */}
@@ -323,8 +340,32 @@ export default function IpamExplorerPanel({
                             }`}
                         >
                             <History className="w-3.5 h-3.5" />
-                            <span>IP / MAC Sightings ({ipRecords.length})</span>
+                            <span>IP / MAC Sightings ({filteredIps.length})</span>
                         </button>
+
+                        {subView === "ips" && (
+                            <div className="flex items-center bg-slate-900 p-0.5 rounded-lg border border-slate-800 text-[11px]">
+                                {([
+                                    { id: "ALL", label: "All" },
+                                    { id: "ARP", label: "LAN / ARP" },
+                                    { id: "SVI", label: "SVI / Intf" },
+                                    { id: "VPN_CLIENT", label: "Remote VPN" }
+                                ] as const).map(t => (
+                                    <button
+                                        key={t.id}
+                                        type="button"
+                                        onClick={() => { setRecordTypeFilter(t.id); setPage(1); }}
+                                        className={`px-2 py-0.5 rounded font-semibold transition cursor-pointer ${
+                                            recordTypeFilter === t.id
+                                                ? "bg-indigo-600 text-white"
+                                                : "text-slate-400 hover:text-white"
+                                        }`}
+                                    >
+                                        {t.label}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
 
                         {selectedSubnet && (
                             <span className="px-2.5 py-1 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-700 text-xs font-mono flex items-center gap-1.5">
@@ -426,10 +467,10 @@ export default function IpamExplorerPanel({
                     </table>
                 ) : (
                     <>
-                        {ipRecords.length > 0 && (
+                        {filteredIps.length > 0 && (
                             <div className="px-4 py-2 bg-slate-950/70 border-b border-slate-800/80">
                                 <PaginationControls
-                                    totalRecords={ipRecords.length}
+                                    totalRecords={filteredIps.length}
                                     page={page}
                                     limit={limit}
                                     limitOptions={[25, 50, 100]}
