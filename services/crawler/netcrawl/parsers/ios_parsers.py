@@ -10,6 +10,7 @@ from netcrawl.models import (
     CDPNeighbor,
     EIGRPNeighbor,
     Interface,
+    MACEntry,
     Route,
     SiteInfo,
     VLAN,
@@ -625,19 +626,23 @@ def parse_cdp_neighbors_detail(
 
 
 def parse_arp_table(output: str) -> List[ARPEntry]:
-    """Parse 'show ip arp' output."""
+    """Parse 'show ip arp' output for both Cisco IOS/IOS-XE and Cisco NX-OS."""
     arp_entries: List[ARPEntry] = []
-    lines = output.splitlines()
-    for line in lines:
+    ip_re = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+    mac_re = re.compile(r"^[0-9a-fA-F]{4}\.[0-9a-fA-F]{4}\.[0-9a-fA-F]{4}$|^(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$")
+
+    for line in output.splitlines():
         line_clean = line.strip()
-        if not line_clean or line_clean.startswith("Protocol") or line_clean.startswith("---"):
+        if not line_clean or line_clean.startswith(("Protocol", "Address", "---", "Flags", "IP ARP")):
             continue
-        # Format: Internet  10.10.1.50             14   0050.56a1.b2c3  ARPA   Vlan10
         parts = line_clean.split()
+        # Cisco IOS / IOS-XE: Internet  10.10.1.50  14  0050.56a1.b2c3  ARPA  Vlan10
         if len(parts) >= 6 and parts[0].lower() == "internet":
             ip_addr = parts[1]
             age = parts[2] if parts[2] != "-" else "0"
             mac_addr = parts[3]
+            if mac_addr.lower() == "incomplete":
+                continue
             intf_name = normalize_interface(parts[5])
             arp_entries.append(ARPEntry(
                 ip_address=ip_addr,
@@ -645,7 +650,49 @@ def parse_arp_table(output: str) -> List[ARPEntry]:
                 interface=intf_name,
                 age=age,
             ))
+        # Cisco NX-OS: 10.10.1.50  00:05:12  0050.56a1.b2c3  Vlan10
+        elif len(parts) >= 4 and ip_re.match(parts[0]) and mac_re.match(parts[2]):
+            ip_addr = parts[0]
+            age = parts[1] if parts[1] != "-" else "0"
+            mac_addr = parts[2]
+            intf_name = normalize_interface(parts[3])
+            arp_entries.append(ARPEntry(
+                ip_address=ip_addr,
+                mac_address=mac_addr,
+                interface=intf_name,
+                age=age,
+            ))
     return arp_entries
+
+
+def parse_mac_address_table(output: str) -> List[MACEntry]:
+    """Parse 'show mac address-table dynamic' for Cisco IOS/IOS-XE and NX-OS."""
+    entries: List[MACEntry] = []
+    if not output or "% Invalid" in output:
+        return entries
+
+    mac_re = re.compile(r"^[0-9a-fA-F]{4}\.[0-9a-fA-F]{4}\.[0-9a-fA-F]{4}$|^(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$")
+    for line in output.splitlines():
+        line_clean = line.strip()
+        if not line_clean or line_clean.startswith(("Vlan", "VLAN", "---", "Mac", "Total", "Legend", "Note", "+")):
+            continue
+        tokens = line_clean.lstrip("*+GO ").split()
+        if len(tokens) < 4:
+            continue
+        if mac_re.match(tokens[1]):
+            vlan = tokens[0]
+            mac = tokens[1]
+            entry_type = tokens[2].upper()
+            port = normalize_interface(tokens[-1])
+            if port.upper() in ("CPU", "DROP", "NONE", "ROUTER"):
+                continue
+            entries.append(MACEntry(
+                vlan=vlan,
+                mac_address=mac,
+                port=port,
+                entry_type=entry_type,
+            ))
+    return entries
 
 
 def parse_lldp_neighbors_detail(

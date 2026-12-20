@@ -448,6 +448,7 @@ model CrawlSnapshot {
   reseedFrontier    Json?         @default("[]")
   devices           CrawlDevice[]
   links             CrawlLink[]
+  ipSightings       CrawlerIpSighting[]
   createdAt         DateTime      @default(now())
 
   @@index([timestamp])
@@ -513,6 +514,33 @@ model CrawlLink {
   @@index([snapshotId])
   @@index([sourceDevice])
   @@index([targetDevice])
+}
+
+model CrawlerIpSighting {
+  id               String        @id @default(cuid())
+  snapshotId       String
+  snapshot         CrawlSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+  snapshotNumber   Int
+  seenAt           DateTime      @default(now())
+  ipAddress        String
+  macAddress       String?
+  recordType       String        @default("ARP") // "ARP", "SVI", "INTERFACE"
+  subnetCidr       String?
+  vlanId           String?
+  vlanDescription  String?
+  gatewaySwitch    String?
+  gatewayInterface String?
+  accessSwitch     String?
+  accessPort       String?
+  site             String?
+  idf              String?
+
+  @@index([ipAddress, seenAt])
+  @@index([macAddress, seenAt])
+  @@index([subnetCidr])
+  @@index([snapshotId])
+  @@index([seenAt])
+  @@index([site])
 }
 
 model CrawlerDeviceOverride {

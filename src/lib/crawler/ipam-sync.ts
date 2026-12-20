@@ -1,0 +1,355 @@
+import type { PrismaClient } from "@prisma/client";
+
+export interface SubnetInfo {
+    cidr: string;         // e.g. "172.20.120.0/24"
+    networkLong: number;
+    maskBits: number;
+    gatewayIp: string;
+    gatewaySwitch: string;
+    gatewayInterface: string;
+    vlanId: string | null;
+    description: string | null;
+    site: string | null;
+    idf: string | null;
+}
+
+export function normalizeMacColon(raw?: string | null): string | null {
+    if (!raw) return null;
+    const hex = String(raw).replace(/[^a-fA-F0-9]/g, "").toLowerCase();
+    if (hex.length !== 12) return null;
+    return hex.match(/.{1,2}/g)!.join(":");
+}
+
+export function ipToLong(ip: string): number | null {
+    const parts = ip.trim().split(".");
+    if (parts.length !== 4) return null;
+    let acc = 0;
+    for (const p of parts) {
+        const n = Number(p);
+        if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+        acc = (acc * 256) + n;
+    }
+    return acc >>> 0;
+}
+
+export function longToIp(val: number): string {
+    return [
+        (val >>> 24) & 255,
+        (val >>> 16) & 255,
+        (val >>> 8) & 255,
+        val & 255
+    ].join(".");
+}
+
+export function computeNetworkCidr(ipStr: string, cidrOrPrefix: string | number): { cidr: string; networkLong: number; maskBits: number } | null {
+    const ipLong = ipToLong(ipStr);
+    if (ipLong === null) return null;
+
+    let bits: number | null = null;
+    if (typeof cidrOrPrefix === "number") {
+        bits = cidrOrPrefix;
+    } else {
+        const clean = String(cidrOrPrefix).trim();
+        if (clean.includes("/")) {
+            bits = parseInt(clean.split("/")[1], 10);
+        } else if (/^\d+$/.test(clean)) {
+            bits = parseInt(clean, 10);
+        }
+    }
+    if (bits === null || isNaN(bits) || bits < 8 || bits > 32) return null;
+
+    const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+    const networkLong = (ipLong & mask) >>> 0;
+    return {
+        cidr: `${longToIp(networkLong)}/${bits}`,
+        networkLong,
+        maskBits: bits
+    };
+}
+
+export function extractVlanId(intfName?: string | null): string | null {
+    if (!intfName) return null;
+    const m = String(intfName).match(/^(?:vlan|vl)\s*(\d+)/i);
+    return m ? m[1] : null;
+}
+
+function parseJsonField<T>(val: any, fallback: T): T {
+    if (val === null || val === undefined) return fallback;
+    if (typeof val === "string") {
+        try { return JSON.parse(val); } catch { return fallback; }
+    }
+    return val as T;
+}
+
+/**
+ * Extract all SVI/routed subnets, ARP entries, and physical MAC-table access port bindings
+ * from a snapshot's devices and persist them into CrawlerIpSighting (30-day rolling retention).
+ */
+export async function syncSnapshotIpSightings(
+    prisma: PrismaClient,
+    snapshotId: string,
+    snapshotNumber: number,
+    seenAt: Date,
+    devices: any[]
+): Promise<number> {
+    if (!devices || devices.length === 0) return 0;
+
+    // 1. Build Subnet catalog from all device interfaces (SVIs & routed interfaces)
+    //    AND build MAC -> Physical Access Port lookup from mac_table (excluding trunks & switch uplinks)
+    const subnets: SubnetInfo[] = [];
+    const subnetByKey = new Map<string, SubnetInfo>(); // key = `${switch}:${intf.toLowerCase()}`
+    const macAccessPortMap = new Map<string, { switchHost: string; port: string; vlan: string | null; site: string | null; idf: string | null; score: number }>();
+
+    for (const dev of devices) {
+        if (dev.status && dev.status !== "REACHABLE") continue;
+        const host = String(dev.hostname || dev.ipAddress || "").split(".")[0].trim();
+        const site = dev.site || dev.site_info?.site || null;
+        const idf = dev.idf || dev.site_info?.idf || null;
+
+        const intfs = parseJsonField<Record<string, any>>(dev.interfaces, {});
+        const cdpNeighbors = parseJsonField<any[]>(dev.cdpNeighbors || dev.cdp_neighbors, []);
+        const uplinkPorts = new Set<string>();
+        for (const c of cdpNeighbors) {
+            if (c?.local_interface && !c?.is_ap) {
+                uplinkPorts.add(String(c.local_interface).toLowerCase());
+            }
+        }
+
+        // Catalog subnets from interfaces with IP + CIDR
+        for (const [intfName, intf] of Object.entries<any>(intfs)) {
+            if (!intf || !intf.ip_address) continue;
+            const ipAddr = String(intf.ip_address).trim();
+            if (!ipAddr || ipAddr === "unassigned") continue;
+
+            const cidrVal = intf.cidr || (intf.subnet_mask ? null : null);
+            const net = cidrVal ? computeNetworkCidr(ipAddr, cidrVal) : null;
+            if (net && net.maskBits <= 30) {
+                const sInfo: SubnetInfo = {
+                    cidr: net.cidr,
+                    networkLong: net.networkLong,
+                    maskBits: net.maskBits,
+                    gatewayIp: ipAddr,
+                    gatewaySwitch: host,
+                    gatewayInterface: intfName,
+                    vlanId: extractVlanId(intfName),
+                    description: intf.description || null,
+                    site,
+                    idf
+                };
+                subnets.push(sInfo);
+                subnetByKey.set(`${host.toLowerCase()}:${intfName.toLowerCase()}`, sInfo);
+            }
+        }
+
+        // Index MAC table entries (only non-trunk, non-Port-channel, non-CDP-switch-uplink physical access ports)
+        const macTable = parseJsonField<any[]>(dev.macTable || dev.mac_table, []);
+        for (const entry of macTable) {
+            const mac = normalizeMacColon(entry?.mac_address || entry?.mac);
+            const port = String(entry?.port || entry?.interface || "").trim();
+            if (!mac || !port) continue;
+            const portLower = port.toLowerCase();
+            if (
+                portLower.startsWith("po") ||
+                portLower.startsWith("cpu") ||
+                portLower.startsWith("vl") ||
+                portLower === "drop" ||
+                portLower === "sup-eth1"
+            ) {
+                continue;
+            }
+
+            const intfMeta = intfs[port] || Object.entries(intfs).find(([k]) => k.toLowerCase() === portLower)?.[1];
+            const isTrunk = Boolean(intfMeta?.is_trunk);
+            const isSwitchUplink = uplinkPorts.has(portLower);
+            // Prefer true L2 access ports (score 3) > non-uplink ports (score 2) > trunk fallback (score 1)
+            const score = (!isTrunk && !isSwitchUplink) ? 3 : (!isSwitchUplink ? 2 : 1);
+            if (score < 2) continue; // skip switch-to-switch trunk uplinks
+
+            const existing = macAccessPortMap.get(mac);
+            if (!existing || score > existing.score) {
+                macAccessPortMap.set(mac, {
+                    switchHost: host,
+                    port,
+                    vlan: entry?.vlan ? String(entry.vlan) : null,
+                    site,
+                    idf,
+                    score
+                });
+            }
+        }
+    }
+
+    // Sort subnets by longest prefix match first
+    subnets.sort((a, b) => b.maskBits - a.maskBits);
+
+    const findBestSubnet = (ipStr: string, gwSwitch?: string, gwIntf?: string): SubnetInfo | null => {
+        if (gwSwitch && gwIntf) {
+            const direct = subnetByKey.get(`${gwSwitch.toLowerCase()}:${gwIntf.toLowerCase()}`);
+            if (direct) return direct;
+        }
+        const ipLong = ipToLong(ipStr);
+        if (ipLong === null) return null;
+        for (const s of subnets) {
+            const mask = s.maskBits === 0 ? 0 : (~0 << (32 - s.maskBits)) >>> 0;
+            if (((ipLong & mask) >>> 0) === s.networkLong) {
+                return s;
+            }
+        }
+        return null;
+    };
+
+    // 2. Build deduplicated sighting rows for this snapshot
+    const rows: Array<{
+        snapshotId: string;
+        snapshotNumber: number;
+        seenAt: Date;
+        ipAddress: string;
+        macAddress: string | null;
+        recordType: string;
+        subnetCidr: string | null;
+        vlanId: string | null;
+        vlanDescription: string | null;
+        gatewaySwitch: string | null;
+        gatewayInterface: string | null;
+        accessSwitch: string | null;
+        accessPort: string | null;
+        site: string | null;
+        idf: string | null;
+    }> = [];
+
+    const seenKey = new Set<string>();
+
+    for (const dev of devices) {
+        if (dev.status && dev.status !== "REACHABLE") continue;
+        const host = String(dev.hostname || dev.ipAddress || "").split(".")[0].trim();
+        const site = dev.site || dev.site_info?.site || null;
+        const idf = dev.idf || dev.site_info?.idf || null;
+
+        // A. Record SVI / Routed Interface IPs (so even quiet subnets with 0 ARP entries appear in IPAM!)
+        const intfs = parseJsonField<Record<string, any>>(dev.interfaces, {});
+        for (const [intfName, intf] of Object.entries<any>(intfs)) {
+            if (!intf || !intf.ip_address) continue;
+            const ipAddr = String(intf.ip_address).trim();
+            if (!ipAddr || ipAddr === "unassigned" || !ipToLong(ipAddr)) continue;
+
+            const key = `INTF:${ipAddr}:${host}`;
+            if (seenKey.has(key)) continue;
+            seenKey.add(key);
+
+            const vlanId = extractVlanId(intfName);
+            const sub = findBestSubnet(ipAddr, host, intfName);
+            rows.push({
+                snapshotId,
+                snapshotNumber,
+                seenAt,
+                ipAddress: ipAddr,
+                macAddress: normalizeMacColon(intf.mac_address),
+                recordType: vlanId || intf.is_svi ? "SVI" : "INTERFACE",
+                subnetCidr: sub?.cidr || null,
+                vlanId: vlanId || sub?.vlanId || null,
+                vlanDescription: intf.description || sub?.description || null,
+                gatewaySwitch: host,
+                gatewayInterface: intfName,
+                accessSwitch: host,
+                accessPort: intfName,
+                site,
+                idf
+            });
+        }
+
+        // B. Record ARP table endpoint sightings (correlated with physical access port if seen in MAC table!)
+        const arpEntries = parseJsonField<any[]>(dev.arpTable || dev.arp_table, []);
+        for (const arp of arpEntries) {
+            const ipAddr = String(arp?.ip_address || arp?.ip || "").trim();
+            if (!ipAddr || !ipToLong(ipAddr)) continue;
+            const mac = normalizeMacColon(arp?.mac_address || arp?.mac);
+            const gwIntf = String(arp?.interface || "").trim() || null;
+
+            const key = `ARP:${ipAddr}:${mac || "nomac"}`;
+            if (seenKey.has(key)) continue;
+            seenKey.add(key);
+
+            const sub = findBestSubnet(ipAddr, host, gwIntf || undefined);
+            const accessMatch = mac ? macAccessPortMap.get(mac) : null;
+
+            rows.push({
+                snapshotId,
+                snapshotNumber,
+                seenAt,
+                ipAddress: ipAddr,
+                macAddress: mac,
+                recordType: "ARP",
+                subnetCidr: sub?.cidr || null,
+                vlanId: extractVlanId(gwIntf) || accessMatch?.vlan || sub?.vlanId || null,
+                vlanDescription: sub?.description || null,
+                gatewaySwitch: host,
+                gatewayInterface: gwIntf,
+                accessSwitch: accessMatch?.switchHost || host,
+                accessPort: accessMatch?.port || gwIntf,
+                site: accessMatch?.site || sub?.site || site,
+                idf: accessMatch?.idf || sub?.idf || idf
+            });
+        }
+    }
+
+    if (rows.length === 0) return 0;
+
+    // Replace any existing rows for this snapshotId (idempotent) & insert in batches of 1000
+    await prisma.crawlerIpSighting.deleteMany({ where: { snapshotId } });
+    const BATCH = 1000;
+    for (let i = 0; i < rows.length; i += BATCH) {
+        await prisma.crawlerIpSighting.createMany({
+            data: rows.slice(i, i + BATCH)
+        });
+    }
+
+    // Prune sightings older than 30 days
+    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    await prisma.crawlerIpSighting.deleteMany({
+        where: { seenAt: { lt: thirtyDaysAgo } }
+    }).catch(() => {});
+
+    return rows.length;
+}
+
+/**
+ * Automatically backfill CrawlerIpSighting from existing CrawlSnapshots within the last 30 days
+ * when the table is empty (runs once transparently on first IPAM tab load).
+ */
+export async function ensureIpSightingsBackfilled(prisma: PrismaClient): Promise<number> {
+    const existingCount = await prisma.crawlerIpSighting.count();
+    if (existingCount > 0) return existingCount;
+
+    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const recentSnapshots = await prisma.crawlSnapshot.findMany({
+        where: { timestamp: { gte: thirtyDaysAgo } },
+        orderBy: { snapshotNumber: "desc" },
+        take: 30,
+        select: { id: true, snapshotNumber: true, timestamp: true }
+    });
+
+    let totalInserted = 0;
+    for (const snap of recentSnapshots) {
+        const devs = await prisma.crawlDevice.findMany({
+            where: { snapshotId: snap.id, status: "REACHABLE" },
+            select: {
+                hostname: true,
+                ipAddress: true,
+                status: true,
+                site: true,
+                idf: true,
+                interfaces: true,
+                arpTable: true,
+                cdpNeighbors: true
+            }
+        });
+        totalInserted += await syncSnapshotIpSightings(
+            prisma,
+            snap.id,
+            snap.snapshotNumber,
+            snap.timestamp,
+            devs
+        );
+    }
+    return totalInserted;
+}

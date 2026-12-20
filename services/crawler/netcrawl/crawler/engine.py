@@ -25,6 +25,7 @@ from netcrawl.parsers.ios_parsers import (
     parse_interfaces_detail,
     parse_ip_interface_brief,
     parse_lldp_neighbors_detail,
+    parse_mac_address_table,
     parse_routes,
     parse_site_info,
     parse_switchport_or_trunk,
@@ -422,6 +423,7 @@ class NetworkCrawler:
         out_cdp = ""
         out_lldp = ""
         out_arp = ""
+        out_mac = ""
 
         try:
             try:
@@ -462,11 +464,17 @@ class NetworkCrawler:
                 if not out_vlans or "% Invalid input" in out_vlans:
                     out_vlans = client.send_command("show vlan")
 
-            # 5. Profile: Intensive only commands (packet stats, routing table, ARP, descriptions)
+            # 5. Profile: Intensive only commands (packet stats, routing table, ARP, MAC address table)
             if not is_discovery and not is_mapping:
                 out_intfs = client.send_command("show interfaces")
                 out_routes = client.send_command("show ip route")
                 out_arp = client.send_command("show ip arp")
+                try:
+                    out_mac = client.send_command("show mac address-table dynamic")
+                    if not out_mac or "% Invalid input" in out_mac:
+                        out_mac = client.send_command("show mac-address-table dynamic")
+                except Exception:
+                    out_mac = ""
 
             # 6. EIGRP neighbor discovery (for Layer 3 routed inter-site boundary traversal)
             out_eigrp = ""
@@ -536,6 +544,7 @@ class NetworkCrawler:
 
         eigrp_neighbors = parse_eigrp_neighbors(out_eigrp) if out_eigrp else []
         arp_table = parse_arp_table(out_arp) if out_arp else []
+        mac_table = parse_mac_address_table(out_mac) if out_mac else []
 
         role = self._determine_role(hostname, routes, interfaces, vlans, site_info)
 
@@ -581,6 +590,7 @@ class NetworkCrawler:
             lldp_neighbors=lldp_neighbors,
             eigrp_neighbors=eigrp_neighbors,
             arp_table=arp_table,
+            mac_table=mac_table,
             is_legacy_ssh=getattr(client, "is_legacy_ssh", False),
             ssh_kex=getattr(client, "negotiated_kex", None),
             ssh_key=getattr(client, "negotiated_key", None),

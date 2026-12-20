@@ -1,0 +1,287 @@
+import { NextRequest, NextResponse } from "next/server";
+import { auth } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { hasPermission } from "@/app/actions/permissions";
+import { ensureIpSightingsBackfilled } from "@/lib/crawler/ipam-sync";
+
+export const dynamic = "force-dynamic";
+
+function usableHostsForCidr(cidr: string): number {
+    const bits = parseInt(cidr.split("/")[1] || "24", 10);
+    if (isNaN(bits) || bits >= 31) return bits === 31 ? 2 : 1;
+    if (bits < 8) return 0;
+    return Math.max(Math.pow(2, 32 - bits) - 2, 1);
+}
+
+export async function GET(request: NextRequest) {
+    try {
+        const session = await auth();
+        const role = (session?.user as any)?.role || "USER";
+        if (!session?.user || !(await hasPermission(role, "crawler"))) {
+            return NextResponse.json({ error: "Forbidden: Netcrawler permission required." }, { status: 403 });
+        }
+
+        const { searchParams } = new URL(request.url);
+        const ipHistoryQuery = searchParams.get("ip")?.trim() || null;
+        const macHistoryQuery = searchParams.get("mac")?.trim() || null;
+        const windowParam = (searchParams.get("window") || "30d").toLowerCase(); // latest | 24h | 7d | 30d
+        const snapshotIdParam = searchParams.get("snapshotId")?.trim() || null;
+        const subnetFilter = searchParams.get("subnet")?.trim() || null;
+        const search = (searchParams.get("q") || "").trim().toLowerCase();
+
+        // Ensure 30-day backfill has run once transparently
+        try {
+            await ensureIpSightingsBackfilled(prisma);
+        } catch (schemaErr: any) {
+            const msg = String(schemaErr?.message || "");
+            if (msg.includes("CrawlerIpSighting") || msg.includes("does not exist")) {
+                return NextResponse.json({
+                    needsSchemaPush: true,
+                    error: "CrawlerIpSighting table not initialized yet. Run 'npm run db:push' on the server."
+                }, { status: 200 });
+            }
+            throw schemaErr;
+        }
+
+        const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+
+        // 1. If specific IP or MAC timeline requested, return full 30-day chronological sightings
+        if (ipHistoryQuery || macHistoryQuery) {
+            const whereClause: any = { seenAt: { gte: thirtyDaysAgo } };
+            if (ipHistoryQuery) whereClause.ipAddress = ipHistoryQuery;
+            if (macHistoryQuery) {
+                const cleanHex = macHistoryQuery.replace(/[^a-fA-F0-9]/g, "").toLowerCase();
+                const colonMac = cleanHex.length === 12 ? cleanHex.match(/.{1,2}/g)!.join(":") : macHistoryQuery.toLowerCase();
+                whereClause.macAddress = colonMac;
+            }
+
+            const history = await prisma.crawlerIpSighting.findMany({
+                where: whereClause,
+                orderBy: [{ seenAt: "desc" }, { snapshotNumber: "desc" }],
+                take: 200
+            });
+
+            return NextResponse.json({
+                query: ipHistoryQuery || macHistoryQuery,
+                history
+            });
+        }
+
+        // 2. Fetch available snapshots in the last 30 days
+        const recentSnapshots = await prisma.crawlSnapshot.findMany({
+            where: { timestamp: { gte: thirtyDaysAgo } },
+            orderBy: { snapshotNumber: "desc" },
+            take: 60,
+            select: { id: true, snapshotNumber: true, timestamp: true, totalReachable: true }
+        });
+
+        const latestSnap = recentSnapshots[0] || null;
+
+        // Determine time/snapshot filter
+        const sightingWhere: any = { seenAt: { gte: thirtyDaysAgo } };
+        if (snapshotIdParam) {
+            sightingWhere.snapshotId = snapshotIdParam;
+        } else if (windowParam === "latest" && latestSnap) {
+            sightingWhere.snapshotId = latestSnap.id;
+        } else if (windowParam === "24h") {
+            sightingWhere.seenAt = { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) };
+        } else if (windowParam === "7d") {
+            sightingWhere.seenAt = { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) };
+        }
+
+        if (subnetFilter) {
+            sightingWhere.subnetCidr = subnetFilter;
+        }
+
+        const allWindowSightings = await prisma.crawlerIpSighting.findMany({
+            where: sightingWhere,
+            orderBy: [{ seenAt: "desc" }, { snapshotNumber: "desc" }]
+        });
+
+        // 3. Aggregate Subnets & Unique IPs
+        const subnetAgg = new Map<string, {
+            cidr: string;
+            vlanId: string | null;
+            description: string | null;
+            gatewaySwitch: string | null;
+            gatewayInterface: string | null;
+            site: string | null;
+            activeLatestIps: Set<string>;
+            seenWindowIps: Set<string>;
+            macs: Set<string>;
+        }>();
+
+        const ipAgg = new Map<string, {
+            ipAddress: string;
+            macAddress: string | null;
+            macsSeen: Set<string>;
+            portsSeen: Set<string>;
+            recordType: string;
+            subnetCidr: string | null;
+            vlanId: string | null;
+            vlanDescription: string | null;
+            gatewaySwitch: string | null;
+            gatewayInterface: string | null;
+            accessSwitch: string | null;
+            accessPort: string | null;
+            site: string | null;
+            idf: string | null;
+            firstSeen: Date;
+            lastSeen: Date;
+            sightingCount: number;
+            lastSnapshotId: string;
+            lastSnapshotNumber: number;
+            inLatest: boolean;
+        }>();
+
+        const latestIpsSet = new Set<string>();
+        const uniqueMacsSet = new Set<string>();
+
+        for (const row of allWindowSightings) {
+            const isLatest = latestSnap ? row.snapshotId === latestSnap.id : false;
+            if (isLatest) latestIpsSet.add(row.ipAddress);
+            if (row.macAddress) uniqueMacsSet.add(row.macAddress);
+
+            // Subnet rollup
+            if (row.subnetCidr) {
+                if (!subnetAgg.has(row.subnetCidr)) {
+                    subnetAgg.set(row.subnetCidr, {
+                        cidr: row.subnetCidr,
+                        vlanId: row.vlanId,
+                        description: row.vlanDescription,
+                        gatewaySwitch: row.gatewaySwitch,
+                        gatewayInterface: row.gatewayInterface,
+                        site: row.site,
+                        activeLatestIps: new Set(),
+                        seenWindowIps: new Set(),
+                        macs: new Set()
+                    });
+                }
+                const s = subnetAgg.get(row.subnetCidr)!;
+                s.seenWindowIps.add(row.ipAddress);
+                if (isLatest) s.activeLatestIps.add(row.ipAddress);
+                if (row.macAddress) s.macs.add(row.macAddress);
+                if (!s.description && row.vlanDescription) s.description = row.vlanDescription;
+                if (!s.vlanId && row.vlanId) s.vlanId = row.vlanId;
+                if (!s.site && row.site) s.site = row.site;
+            }
+
+            // Per-IP rollup (ordered desc, so first row seen is most recent!)
+            if (!ipAgg.has(row.ipAddress)) {
+                ipAgg.set(row.ipAddress, {
+                    ipAddress: row.ipAddress,
+                    macAddress: row.macAddress,
+                    macsSeen: new Set(row.macAddress ? [row.macAddress] : []),
+                    portsSeen: new Set(row.accessSwitch && row.accessPort ? [`${row.accessSwitch}:${row.accessPort}`] : []),
+                    recordType: row.recordType,
+                    subnetCidr: row.subnetCidr,
+                    vlanId: row.vlanId,
+                    vlanDescription: row.vlanDescription,
+                    gatewaySwitch: row.gatewaySwitch,
+                    gatewayInterface: row.gatewayInterface,
+                    accessSwitch: row.accessSwitch,
+                    accessPort: row.accessPort,
+                    site: row.site,
+                    idf: row.idf,
+                    firstSeen: row.seenAt,
+                    lastSeen: row.seenAt,
+                    sightingCount: 1,
+                    lastSnapshotId: row.snapshotId,
+                    lastSnapshotNumber: row.snapshotNumber,
+                    inLatest: isLatest
+                });
+            } else {
+                const cur = ipAgg.get(row.ipAddress)!;
+                cur.sightingCount++;
+                if (row.seenAt < cur.firstSeen) cur.firstSeen = row.seenAt;
+                if (row.macAddress) cur.macsSeen.add(row.macAddress);
+                if (row.accessSwitch && row.accessPort) cur.portsSeen.add(`${row.accessSwitch}:${row.accessPort}`);
+                if (!cur.macAddress && row.macAddress) cur.macAddress = row.macAddress;
+                if (isLatest) cur.inLatest = true;
+            }
+        }
+
+        let subnets = Array.from(subnetAgg.values()).map(s => {
+            const usable = usableHostsForCidr(s.cidr);
+            const activeCount = latestSnap && !snapshotIdParam && windowParam !== "latest"
+                ? s.activeLatestIps.size
+                : s.seenWindowIps.size;
+            return {
+                cidr: s.cidr,
+                vlanId: s.vlanId,
+                description: s.description,
+                gatewaySwitch: s.gatewaySwitch,
+                gatewayInterface: s.gatewayInterface,
+                site: s.site || "UNK",
+                usableHosts: usable,
+                activeCount,
+                seenWindowCount: s.seenWindowIps.size,
+                uniqueMacs: s.macs.size,
+                utilPct: usable > 0 ? Math.min(Math.round((activeCount / usable) * 100), 100) : 0
+            };
+        }).sort((a, b) => b.seenWindowCount - a.seenWindowCount || a.cidr.localeCompare(b.cidr, undefined, { numeric: true }));
+
+        let ipRecords = Array.from(ipAgg.values()).map(r => ({
+            ipAddress: r.ipAddress,
+            macAddress: r.macAddress,
+            macChanged: r.macsSeen.size > 1,
+            portMoved: r.portsSeen.size > 1,
+            recordType: r.recordType,
+            subnetCidr: r.subnetCidr,
+            vlanId: r.vlanId,
+            vlanDescription: r.vlanDescription,
+            gatewaySwitch: r.gatewaySwitch,
+            gatewayInterface: r.gatewayInterface,
+            accessSwitch: r.accessSwitch,
+            accessPort: r.accessPort,
+            site: r.site || "UNK",
+            idf: r.idf || "—",
+            firstSeen: r.firstSeen.toISOString(),
+            lastSeen: r.lastSeen.toISOString(),
+            sightingCount: r.sightingCount,
+            lastSnapshotId: r.lastSnapshotId,
+            lastSnapshotNumber: r.lastSnapshotNumber,
+            inLatest: r.inLatest
+        }));
+
+        if (search) {
+            const cleanSearchMac = search.replace(/[^a-f0-9]/g, "");
+            subnets = subnets.filter(s =>
+                s.cidr.toLowerCase().includes(search) ||
+                (s.vlanId || "").toLowerCase().includes(search) ||
+                (s.description || "").toLowerCase().includes(search) ||
+                (s.gatewaySwitch || "").toLowerCase().includes(search) ||
+                s.site.toLowerCase().includes(search)
+            );
+            ipRecords = ipRecords.filter(r =>
+                r.ipAddress.toLowerCase().includes(search) ||
+                (r.macAddress || "").toLowerCase().includes(search) ||
+                (cleanSearchMac.length >= 4 && (r.macAddress || "").replace(/:/g, "").includes(cleanSearchMac)) ||
+                (r.subnetCidr || "").toLowerCase().includes(search) ||
+                (r.vlanId || "").toLowerCase().includes(search) ||
+                (r.accessSwitch || "").toLowerCase().includes(search) ||
+                (r.accessPort || "").toLowerCase().includes(search) ||
+                (r.gatewaySwitch || "").toLowerCase().includes(search) ||
+                r.site.toLowerCase().includes(search)
+            );
+        }
+
+        return NextResponse.json({
+            needsSchemaPush: false,
+            summary: {
+                totalSubnets: subnetAgg.size,
+                activeIpsLatest: latestIpsSet.size,
+                uniqueIpsWindow: ipAgg.size,
+                uniqueMacsWindow: uniqueMacsSet.size,
+                totalSightings: allWindowSightings.length,
+                snapshotsCovered: recentSnapshots.length
+            },
+            snapshots: recentSnapshots,
+            subnets,
+            ipRecords: ipRecords.slice(0, 2000)
+        });
+    } catch (err: any) {
+        console.error("[IPAM] Failed to query IP repository:", err);
+        return NextResponse.json({ error: err.message || "Failed to load IPAM repository" }, { status: 500 });
+    }
+}

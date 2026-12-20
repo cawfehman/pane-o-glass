@@ -6,6 +6,7 @@ import { ensureSitesExistFromDevices } from "@/lib/sites";
 import { hasPermission } from "@/app/actions/permissions";
 import { invalidateCrawlerSnapshotCache } from "@/lib/crawlerSnapshotCache";
 import { acquireCrawlLock, releaseCrawlLock } from "@/lib/crawler/crawl-lock";
+import { syncSnapshotIpSightings } from "@/lib/crawler/ipam-sync";
 import { spawn, execFile } from "child_process";
 import { promisify } from "util";
 import fs from "fs";
@@ -496,6 +497,13 @@ async function persistLatestSnapshot(
         await ensureSitesExistFromDevices(rawDevices, session?.user as any);
     } catch (siteErr) {
         console.error("[CRAWLER] Failed auto-registering discovered sites in Site Directory:", siteErr);
+    }
+
+    // Index 30-day IPAM / ARP / MAC-to-port sightings for fast historic lookups & Path Tracer
+    try {
+        await syncSnapshotIpSightings(prisma, newSnapshot.id, newSnapshot.snapshotNumber, snapDate, rawDevices);
+    } catch (ipamErr) {
+        console.warn("[CRAWLER] Note: Could not index IP sightings:", (ipamErr as any)?.message || ipamErr);
     }
 
     // Auto-lock in discovered switches, working credential profiles, and Telnet flags

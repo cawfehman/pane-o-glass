@@ -10,6 +10,7 @@ from netcrawl.parsers.ios_parsers import (
     parse_cdp_neighbors_detail,
     parse_eigrp_neighbors,
     parse_arp_table,
+    parse_mac_address_table,
 )
 
 __all__ = [
@@ -24,4 +25,5 @@ __all__ = [
     "parse_cdp_neighbors_detail",
     "parse_eigrp_neighbors",
     "parse_arp_table",
+    "parse_mac_address_table",
 ]

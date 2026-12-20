@@ -24,7 +24,8 @@ import {
     Check,
     X,
     Building2,
-    BarChart3
+    BarChart3,
+    Database
 } from "lucide-react";
 
 import TopologyGraph from "@/components/crawler/TopologyGraph";
@@ -32,6 +33,7 @@ import HierarchicalMapCanvas from "@/components/crawler/HierarchicalMapCanvas";
 import TopologyHierarchySidebar from "@/components/crawler/TopologyHierarchySidebar";
 import SiteInventoryManager from "@/components/crawler/SiteInventoryManager";
 import NetworkOverviewReport from "@/components/crawler/NetworkOverviewReport";
+import IpamExplorerPanel from "@/components/crawler/IpamExplorerPanel";
 import { SiteModal } from "@/components/sites/SiteModal";
 import DeviceInspectorDrawer from "@/components/crawler/DeviceInspectorDrawer";
 import SiteInspectorDrawer from "@/components/crawler/SiteInspectorDrawer";
@@ -85,7 +87,7 @@ export default function AdminCrawlerPage() {
     const [lastCrawlNotification, setLastCrawlNotification] = useState<{ snapshotId: string; snapshotNumber?: number } | null>(null);
 
     // Active sub-view tab
-    const [activeTab, setActiveTab] = useState<"overview" | "inventory" | "topology" | "tracer" | "failures">("inventory");
+    const [activeTab, setActiveTab] = useState<"overview" | "inventory" | "topology" | "ipam" | "tracer" | "failures">("inventory");
     const [topologyViewMode, setTopologyViewMode] = useState<"atlas" | "canvas">("atlas");
     const [topologyDeselectedSwitches, setTopologyDeselectedSwitches] = useState<Set<string>>(new Set());
     const [inventoryFocusHostname, setInventoryFocusHostname] = useState<string | null>(null);
@@ -734,6 +736,18 @@ export default function AdminCrawlerPage() {
                     </button>
 
                     <button
+                        onClick={() => setActiveTab("ipam")}
+                        className={`flex items-center gap-2 px-4 py-2.5 text-xs font-semibold border-b-2 transition -mb-[1px] ${
+                            activeTab === "ipam"
+                                ? "text-cyan-400 border-cyan-500 bg-slate-900/40 rounded-t-lg"
+                                : "text-slate-400 border-transparent hover:text-slate-200"
+                        }`}
+                    >
+                        <Database className="w-4 h-4" />
+                        IPAM &amp; IP Tracker
+                    </button>
+
+                    <button
                         onClick={() => setActiveTab("tracer")}
                         className={`flex items-center gap-2 px-4 py-2.5 text-xs font-semibold border-b-2 transition -mb-[1px] ${
                             activeTab === "tracer"
@@ -922,6 +936,26 @@ export default function AdminCrawlerPage() {
                                 />
                             )}
                         </div>
+                    </div>
+                )}
+
+                {activeTab === "ipam" && (
+                    <div className="flex-1 h-full min-h-0 flex flex-col">
+                        <IpamExplorerPanel
+                            onTraceIp={(ip, role, snapId) => {
+                                if (role === "source") setTracerSourceIp(ip);
+                                else setTracerDestIp(ip);
+                                if (snapId && snapId !== selectedSnapshotId) {
+                                    setSelectedSnapshotId(snapId);
+                                }
+                                setActiveTab("tracer");
+                            }}
+                            onInspectSwitch={(hostname) => {
+                                setSelectedDevice(null);
+                                setInventoryFocusHostname(hostname);
+                                setActiveTab("inventory");
+                            }}
+                        />
                     </div>
                 )}
 

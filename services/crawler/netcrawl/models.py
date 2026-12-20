@@ -106,6 +106,13 @@ class EIGRPNeighbor(BaseModel):
     seq_num: Optional[int] = None
 
 
+class MACEntry(BaseModel):
+    vlan: Optional[str] = None
+    mac_address: str
+    port: str
+    entry_type: str = "DYNAMIC"
+
+
 class Device(BaseModel):
     hostname: str
     ip_address: str
@@ -129,6 +136,7 @@ class Device(BaseModel):
     lldp_neighbors: List[CDPNeighbor] = Field(default_factory=list)
     eigrp_neighbors: List[EIGRPNeighbor] = Field(default_factory=list)
     arp_table: List[ARPEntry] = Field(default_factory=list)
+    mac_table: List[MACEntry] = Field(default_factory=list)
     alias_ips: List[str] = Field(default_factory=list)
     is_legacy_ssh: bool = False
     ssh_kex: Optional[str] = None

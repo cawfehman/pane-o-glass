@@ -6,6 +6,7 @@ import { spawn, execFile } from "child_process";
 import { promisify } from "util";
 import { ensureSitesExistFromDevices } from "@/lib/sites";
 import { acquireCrawlLock, releaseCrawlLock } from "@/lib/crawler/crawl-lock";
+import { syncSnapshotIpSightings } from "@/lib/crawler/ipam-sync";
 
 const execFileAsync = promisify(execFile);
 
@@ -416,6 +417,14 @@ async function run() {
             await ensureSitesExistFromDevices(rawDevices);
         } catch (e) {
             console.error("Failed auto-registering sites:", e);
+        }
+
+        // Index 30-day IPAM / ARP / MAC-to-port sightings for fast historic lookups & Path Tracer
+        try {
+            const count = await syncSnapshotIpSightings(prisma, newSnapshot.id, newSnapshot.snapshotNumber, snapDate, rawDevices);
+            console.log(`[${new Date().toISOString()}] [IPAM] Indexed ${count} IP/ARP/MAC sightings for Snapshot #${newSnapshot.snapshotNumber}.`);
+        } catch (ipamErr: any) {
+            console.warn("Warning indexing IP sightings:", ipamErr?.message || ipamErr);
         }
 
         // Auto-lock in discovered switches, working credential profiles, and Telnet flags
