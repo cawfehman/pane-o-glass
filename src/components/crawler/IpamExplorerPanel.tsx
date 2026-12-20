@@ -20,6 +20,7 @@ import {
     Loader2
 } from "lucide-react";
 import { PaginationControls } from "@/components/common/PaginationControls";
+import { EntityEnrichmentDrawer, EntityHoverTrigger, type EntityDrawerTarget } from "@/components/enrichment/EntityEnrichmentDrawer";
 
 interface IpamExplorerPanelProps {
     onTraceIp: (ip: string, role: "source" | "dest", snapshotId?: string) => void;
@@ -88,10 +89,11 @@ export default function IpamExplorerPanel({
     const [limit, setLimit] = useState(25);
     const [copiedText, setCopiedText] = useState<string | null>(null);
 
-    // 30-day IP Timeline Drawer
+    // 30-day IP Timeline Drawer + Cross-Platform Entity Enrichment Drawer
     const [timelineIp, setTimelineIp] = useState<string | null>(null);
     const [timelineRows, setTimelineRows] = useState<any[]>([]);
     const [loadingTimeline, setLoadingTimeline] = useState(false);
+    const [drawerTarget, setDrawerTarget] = useState<EntityDrawerTarget | null>(null);
 
     // Debounce search
     useEffect(() => {
@@ -530,7 +532,14 @@ export default function IpamExplorerPanel({
                                         <td className="py-2.5 px-4">
                                             <div className="flex items-center gap-1.5">
                                                 <span className={`w-2 h-2 rounded-full ${r.inLatest ? "bg-emerald-400" : "bg-slate-600"}`} title={r.inLatest ? "Active in latest crawl" : "Historical sighting only"} />
-                                                <span className="font-bold text-white">{r.ipAddress}</span>
+                                                <EntityHoverTrigger
+                                                    ip={r.ipAddress}
+                                                    mac={r.macAddress}
+                                                    ap={r.recordType === "WIRELESS" ? r.accessSwitch : null}
+                                                    onOpenDrawer={setDrawerTarget}
+                                                >
+                                                    <span className="font-bold text-white group-hover:text-cyan-300 group-hover:underline">{r.ipAddress}</span>
+                                                </EntityHoverTrigger>
                                                 <button type="button" onClick={() => handleCopy(r.ipAddress)} className="text-slate-500 hover:text-slate-200 cursor-pointer">
                                                     {copiedText === r.ipAddress ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
                                                 </button>
@@ -682,6 +691,8 @@ export default function IpamExplorerPanel({
                     </div>
                 </div>
             )}
+            {/* Cross-Platform Entity Enrichment Drawer */}
+            <EntityEnrichmentDrawer target={drawerTarget} onClose={() => setDrawerTarget(null)} />
         </div>
     );
 }

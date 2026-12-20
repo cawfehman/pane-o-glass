@@ -59,6 +59,26 @@ interface ConnectionPathProps {
         enrichment?: {
             ad?: any;
             vectra?: any;
+            apUpstream?: {
+                apName: string;
+                switchHostname: string;
+                switchIp: string;
+                switchPort: string;
+                site: string | null;
+                idf: string | null;
+                platform: string | null;
+            } | null;
+            wirelessExperience?: {
+                grade: string;
+                avgRssi: number | null;
+                minRssi: number | null;
+                maxRssi: number | null;
+                avgSnr: number | null;
+                weakSamplePct: number;
+                rfSampleCount: number;
+                uniqueAps: number;
+                uniqueIps: string[];
+            } | null;
         };
         ad?: any;
         wlcTelemetry?: {
@@ -126,10 +146,20 @@ export default function ConnectionPath({ session, onNodeSelect }: ConnectionPath
         return <Cpu className="w-5 h-5" />;
     };
 
-    // Calculate live signal value
-    const liveRssi = wlc?.rssi !== undefined ? wlc.rssi : (session.rssi && session.rssi !== "N/A" ? parseInt(session.rssi) : null);
-    const signalLabel = liveRssi !== null ? `${liveRssi} dBm` : null;
-    const isGoodSignal = liveRssi !== null && liveRssi > -70;
+    // Calculate live or 30-day MAC-pinned historical RF signal value (RSSI + SNR)
+    const rfExp = session.enrichment?.wirelessExperience;
+    const apUpstream = session.enrichment?.apUpstream;
+    const liveRssi = wlc?.rssi !== undefined
+        ? wlc.rssi
+        : (session.rssi && session.rssi !== "N/A" ? parseInt(session.rssi) : null);
+    const effectiveRssi = liveRssi !== null ? liveRssi : (rfExp?.avgRssi ?? null);
+    const effectiveSnr = wlc?.snr !== undefined ? wlc.snr : (rfExp?.avgSnr ?? null);
+    const isHistoricalRf = liveRssi === null && effectiveRssi !== null;
+    const signalLabel = effectiveRssi !== null
+        ? `${effectiveRssi} dBm${effectiveSnr !== null ? ` • ${effectiveSnr} dB` : ""}${isHistoricalRf ? " (30d)" : ""}`
+        : null;
+    const isGoodSignal = effectiveRssi !== null && effectiveRssi >= -68;
+    const isPoorSignal = effectiveRssi !== null && effectiveRssi < -72;
 
     let nodes: any[] = [];
 
@@ -227,7 +257,10 @@ export default function ConnectionPath({ session, onNodeSelect }: ConnectionPath
                         { label: "Hardware Manufacturer", value: session.hardware_manufacturer || "Unknown" },
                         { label: "Hardware Model", value: session.hardware_model || "N/A" },
                         { label: "Operating System", value: session.os_version || "N/A" },
-                        { label: "VLAN", value: session.vlan || "Default" }
+                        { label: "VLAN", value: session.vlan || "Default" },
+                        ...(rfExp && rfExp.grade !== "NO_RF_DATA" ? [
+                            { label: "30d RF Experience", value: `${rfExp.grade} (Avg ${rfExp.avgRssi} dBm, Min ${rfExp.minRssi} dBm, ${rfExp.uniqueAps} APs)` }
+                        ] : [])
                     ]
                 }
             }
@@ -241,21 +274,27 @@ export default function ConnectionPath({ session, onNodeSelect }: ConnectionPath
             nodes.push({
                 id: 'ap',
                 label: 'Access Point',
-                sub: apDisplay,
+                sub: apUpstream
+                    ? `${apDisplay} (${apUpstream.switchHostname}:${apUpstream.switchPort})`
+                    : apDisplay,
                 status: 'success',
                 icon: <Wifi className="w-5 h-5" />,
                 details: {
-                    title: "Wireless Access Point & RF State",
+                    title: "Wireless Access Point, RF & Upstream Switch",
                     items: [
                         { label: "Access Point Name", value: apDisplay },
+                        ...(apUpstream ? [
+                            { label: "Upstream Switch & Port", value: `${apUpstream.switchHostname} (${apUpstream.switchPort})` },
+                            ...(apUpstream.site ? [{ label: "Closet / Site (Crawler)", value: `${apUpstream.site}${apUpstream.idf ? ` / ${apUpstream.idf}` : ""}` }] : [])
+                        ] : []),
                         ...(wlc?.apLocation ? [{ label: "AP Physical Location", value: wlc.apLocation }] : []),
                         ...(wlc?.apMac ? [{ label: "AP Radio MAC", value: wlc.apMac }] : []),
                         { label: "SSID", value: (session.wlan_ssid && session.wlan_ssid !== "N/A") ? session.wlan_ssid : (wlc?.ssid || "N/A") },
                         ...(wlc?.policyType ? [{ label: "802.11 Policy Type", value: wlc.policyType }] : []),
                         ...(wlc?.interface ? [{ label: "WLC Interface", value: wlc.interface }] : []),
-                        { label: "Facility Site Code", value: session.site_code || "N/A" },
-                        { label: "Live RF Signal (RSSI)", value: signalLabel || "Telemetry unavailable" },
-                        ...(wlc?.snr !== undefined ? [{ label: "Signal-to-Noise Ratio (SNR)", value: `${wlc.snr} dB` }] : [])
+                        { label: "Facility Site Code", value: session.site_code || apUpstream?.site || "N/A" },
+                        { label: isHistoricalRf ? "30d Avg RF Signal (RSSI)" : "Live RF Signal (RSSI)", value: effectiveRssi !== null ? `${effectiveRssi} dBm` : "Telemetry unavailable" },
+                        ...(effectiveSnr !== null ? [{ label: isHistoricalRf ? "30d Avg SNR" : "Signal-to-Noise Ratio (SNR)", value: `${effectiveSnr} dB` }] : [])
                     ]
                 }
             });
@@ -413,16 +452,16 @@ export default function ConnectionPath({ session, onNodeSelect }: ConnectionPath
                                         opacity: isRfLink ? 0.9 : 0.4
                                     }}
                                 />
-                                {/* In-line RF RSSI Metric Pill between Endpoint and AP */}
+                                {/* In-line RF RSSI / SNR Metric Pill between Endpoint and AP */}
                                 {isRfLink && signalLabel && (
                                     <div 
-                                        className="absolute px-2 py-0.5 rounded-full text-[0.65rem] font-bold z-10 shadow-md border flex items-center gap-1"
+                                        className="absolute px-2 py-0.5 rounded-full text-[0.65rem] font-bold z-10 shadow-md border flex items-center gap-1 whitespace-nowrap"
                                         style={{
-                                            background: isGoodSignal ? '#064e3b' : '#78350f',
-                                            borderColor: isGoodSignal ? '#10b981' : '#f59e0b',
-                                            color: isGoodSignal ? '#34d399' : '#fcd34d'
+                                            background: isGoodSignal ? '#064e3b' : isPoorSignal ? '#4c0519' : '#78350f',
+                                            borderColor: isGoodSignal ? '#10b981' : isPoorSignal ? '#f43f5e' : '#f59e0b',
+                                            color: isGoodSignal ? '#34d399' : isPoorSignal ? '#fda4af' : '#fcd34d'
                                         }}
-                                        title="Live Wireless Signal Strength (RSSI)"
+                                        title={isHistoricalRf ? "30-Day MAC-Pinned Average Wireless Signal (RSSI / SNR)" : "Live Wireless Signal Strength (RSSI / SNR)"}
                                     >
                                         <Wifi size={10} />
                                         <span>{signalLabel}</span>

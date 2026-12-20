@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { hasPermission } from "@/app/actions/permissions";
 import { fetchWlcClientTelemetry } from "@/lib/wlc";
 import { logAudit } from "@/lib/audit";
+import { getApUpstreamSwitchMap, lookupApUpstream } from "@/lib/crawler/ap-switch-map";
 
 export const dynamic = "force-dynamic";
 
@@ -94,11 +95,12 @@ export async function GET(request: NextRequest) {
             ? sevenDaysAgo
             : new Date(now - 30 * 24 * 60 * 60 * 1000);
 
-        // Fetch sync job status + sightings
+        // Fetch sync job status + sightings + cached AP->Upstream Switch map
         let syncJob: any = null;
         let rows: any[] = [];
+        let apSwitchMap = new Map<string, any>();
         try {
-            const [job, sightings] = await Promise.all([
+            const [job, sightings, swMap] = await Promise.all([
                 prisma.backgroundJob.findUnique({ where: { name: "WLC Wireless IP Sync" } }).catch(() => null),
                 prisma.crawlerIpSighting.findMany({
                     where: {
@@ -107,10 +109,12 @@ export async function GET(request: NextRequest) {
                     },
                     orderBy: { seenAt: "desc" },
                     take: 35000
-                })
+                }),
+                getApUpstreamSwitchMap(prisma)
             ]);
             syncJob = job;
             rows = sightings;
+            apSwitchMap = swMap;
         } catch (err: any) {
             const msg = String(err?.message || "");
             if (msg.includes("CrawlerIpSighting") || msg.includes("does not exist")) {
@@ -136,6 +140,9 @@ export async function GET(request: NextRequest) {
             activeMacs: Set<string>;
             recent7dMacs: Set<string>;
             ssids: Set<string>;
+            rssiSum: number;
+            rssiCount: number;
+            weakMacs: Set<string>;
             lastSeen: Date;
         }>();
         const clientMap = new Map<string, {
@@ -204,6 +211,9 @@ export async function GET(request: NextRequest) {
                     activeMacs: new Set(),
                     recent7dMacs: new Set(),
                     ssids: new Set(),
+                    rssiSum: 0,
+                    rssiCount: 0,
+                    weakMacs: new Set(),
                     lastSeen: new Date(r.seenAt)
                 });
             }
@@ -215,6 +225,11 @@ export async function GET(request: NextRequest) {
                 apEntry.activeMacs.add(mac);
                 activeApsSet.add(apName);
                 vendorAcc[vBucket].activeAps.add(apName);
+                if (typeof r.rssi === "number") {
+                    apEntry.rssiSum += r.rssi;
+                    apEntry.rssiCount += 1;
+                    if (r.rssi < -72) apEntry.weakMacs.add(mac);
+                }
             }
             if (ssid !== "Unknown") apEntry.ssids.add(ssid);
 
@@ -309,18 +324,28 @@ export async function GET(request: NextRequest) {
             }))
             .sort((a, b) => b.activeClients - a.activeClients || b.windowClients - a.windowClients);
 
-        const apsAll = Array.from(apMap.values()).map(a => ({
-            apName: a.apName,
-            controller: a.controller,
-            vendor: a.vendor,
-            site: a.site,
-            idf: a.idf,
-            activeClients: a.activeMacs.size,
-            recent7dClients: a.recent7dMacs.size,
-            ssids: Array.from(a.ssids),
-            lastSeen: a.lastSeen.toISOString(),
-            isGoneDark: a.activeMacs.size === 0 && a.recent7dMacs.size >= 3 && (latestSeenMs - a.lastSeen.getTime()) > 2 * 60 * 60 * 1000
-        }));
+        const apsAll = Array.from(apMap.values()).map(a => {
+            const up = lookupApUpstream(apSwitchMap, a.apName);
+            return {
+                apName: a.apName,
+                controller: a.controller,
+                vendor: a.vendor,
+                site: a.site,
+                idf: a.idf,
+                activeClients: a.activeMacs.size,
+                recent7dClients: a.recent7dMacs.size,
+                avgRssi: a.rssiCount > 0 ? Math.round(a.rssiSum / a.rssiCount) : null,
+                weakClients: a.weakMacs.size,
+                upstreamSwitch: up ? {
+                    switchHostname: up.switchHostname,
+                    switchPort: up.switchPort,
+                    switchIp: up.switchIp
+                } : null,
+                ssids: Array.from(a.ssids),
+                lastSeen: a.lastSeen.toISOString(),
+                isGoneDark: a.activeMacs.size === 0 && a.recent7dMacs.size >= 3 && (latestSeenMs - a.lastSeen.getTime()) > 2 * 60 * 60 * 1000
+            };
+        });
 
         const busiestAps = [...apsAll]
             .filter(a =>

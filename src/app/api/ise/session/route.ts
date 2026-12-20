@@ -6,6 +6,8 @@ import { hasPermission } from "@/app/actions/permissions";
 import { getUserDetails } from "@/lib/ldap";
 import { getVectraHosts } from "@/lib/vectra";
 import { fetchWlcClientTelemetry } from "@/lib/wlc";
+import { prisma } from "@/lib/prisma";
+import { computeWirelessExperience, getApUpstreamSwitchMap, lookupApUpstream } from "@/lib/crawler/ap-switch-map";
 import https from "https";
 import axios from "axios";
 
@@ -14,7 +16,7 @@ export async function GET(request: Request) {
         const session = await auth();
         const role = (session?.user as any)?.role;
 
-        if (!session?.user || !(await hasPermission(role, 'ise'))) {
+        if (!session?.user || !(await hasPermission(role, 'ise', (session.user as any)?.id))) {
             return new NextResponse("Forbidden: Access to this tool is restricted.", { status: 403 });
         }
 
@@ -186,10 +188,49 @@ export async function GET(request: Request) {
             }
         };
 
+        const apSwitchMap = await getApUpstreamSwitchMap(prisma);
+        const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+        const rfExpCache = new Map<string, any>();
+        const getCachedRfExp = async (rawMac?: string | null) => {
+            if (!rawMac) return null;
+            const hex = String(rawMac).replace(/[^a-fA-F0-9]/g, "").toLowerCase();
+            if (hex.length !== 12) return null;
+            const colonMac = hex.match(/.{1,2}/g)!.join(":");
+            if (rfExpCache.has(colonMac)) return rfExpCache.get(colonMac);
+            try {
+                const rows = await prisma.crawlerIpSighting.findMany({
+                    where: {
+                        recordType: "WIRELESS",
+                        macAddress: { equals: colonMac, mode: "insensitive" },
+                        seenAt: { gte: thirtyDaysAgo }
+                    },
+                    orderBy: { seenAt: "desc" },
+                    take: 100,
+                    select: {
+                        seenAt: true,
+                        ipAddress: true,
+                        accessSwitch: true,
+                        accessPort: true,
+                        gatewaySwitch: true,
+                        rssi: true,
+                        snr: true
+                    }
+                });
+                const exp = rows.length > 0 ? computeWirelessExperience(colonMac, rows) : null;
+                rfExpCache.set(colonMac, exp);
+                return exp;
+            } catch {
+                rfExpCache.set(colonMac, null);
+                return null;
+            }
+        };
+
         const enrichedSessions = await Promise.all(result.sessions.map(async (iseSession: any) => {
             const enrichment: any = {
                 ad: null,
-                vectra: null
+                vectra: null,
+                apUpstream: null,
+                wirelessExperience: null
             };
 
             // LDAP Enrichment (Memoized)
@@ -203,16 +244,25 @@ export async function GET(request: Request) {
                 enrichment.vectra = await getCachedVectra(searchVal);
             }
 
-            // WLC Real-Time Telemetry (AireOS 8540 SNMP - skip for PassiveID sessions)
+            // WLC Real-Time Telemetry (Cisco 8540 / Aruba / Meraki) + 30-day MAC-pinned RF experience
             let wlcTelemetry = null;
             if (iseSession.calling_station_id && !iseSession.is_passive_identity) {
-                try {
-                    const timeoutPromise = new Promise<null>((r) => setTimeout(() => r(null), 1500));
-                    wlcTelemetry = await Promise.race([
-                        fetchWlcClientTelemetry(iseSession.calling_station_id),
-                        timeoutPromise
-                    ]);
-                } catch (e) {}
+                const [liveWlc, rfExp] = await Promise.all([
+                    (async () => {
+                        try {
+                            const timeoutPromise = new Promise<null>((r) => setTimeout(() => r(null), 2000));
+                            return await Promise.race([
+                                fetchWlcClientTelemetry(iseSession.calling_station_id),
+                                timeoutPromise
+                            ]);
+                        } catch {
+                            return null;
+                        }
+                    })(),
+                    getCachedRfExp(iseSession.calling_station_id)
+                ]);
+                wlcTelemetry = liveWlc;
+                enrichment.wirelessExperience = rfExp;
             }
 
             const apName = (iseSession.access_point_name && iseSession.access_point_name !== "N/A") 
@@ -222,6 +272,10 @@ export async function GET(request: Request) {
             const ssid = (iseSession.wlan_ssid && iseSession.wlan_ssid !== "N/A")
                 ? iseSession.wlan_ssid
                 : (wlcTelemetry?.ssid || iseSession.wlan_ssid || "N/A");
+
+            if (apName && apName !== "N/A") {
+                enrichment.apUpstream = lookupApUpstream(apSwitchMap, apName);
+            }
 
             return {
                 ...iseSession,

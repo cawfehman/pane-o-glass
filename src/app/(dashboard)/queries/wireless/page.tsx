@@ -18,6 +18,7 @@ import {
     CheckCircle2
 } from "lucide-react";
 import { PaginationControls } from "@/components/common/PaginationControls";
+import { EntityEnrichmentDrawer, EntityHoverTrigger, type EntityDrawerTarget } from "@/components/enrichment/EntityEnrichmentDrawer";
 
 function formatTime(iso?: string | null) {
     if (!iso) return "—";
@@ -122,6 +123,20 @@ export default function WirelessMonitorPage() {
     const [liveProbeLoading, setLiveProbeLoading] = useState(false);
     const [liveProbeResult, setLiveProbeResult] = useState<any>(null);
     const [liveProbeHistory, setLiveProbeHistory] = useState<any[]>([]);
+
+    // Expandable Cross-Platform Entity Enrichment Drawer (ISE + 30d RF + Upstream Switchport)
+    const [drawerTarget, setDrawerTarget] = useState<EntityDrawerTarget | null>(null);
+
+    // Support deep-link query param (?q=<mac|ip|ap>) from ISE or Entity Drawer
+    useEffect(() => {
+        if (typeof window === "undefined") return;
+        const urlQ = new URLSearchParams(window.location.search).get("q")?.trim();
+        if (urlQ) {
+            setSearchInput(urlQ);
+            setSearchQuery(urlQ);
+            setActiveTab("clients");
+        }
+    }, []);
 
     useEffect(() => {
         const t = setTimeout(() => {
@@ -646,9 +661,11 @@ export default function WirelessMonitorPage() {
                             <thead className="bg-slate-950/90 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
                                 <tr>
                                     <th className="py-2.5 px-4">Access Point</th>
+                                    <th className="py-2.5 px-3">Upstream Switch / Port</th>
                                     <th className="py-2.5 px-3">Site / Floor</th>
                                     <th className="py-2.5 px-3">Controller</th>
                                     <th className="py-2.5 px-3">SSIDs Observed</th>
+                                    <th className="py-2.5 px-3 text-right">Avg RF</th>
                                     <th className="py-2.5 px-3 text-right">Active Clients</th>
                                     <th className="py-2.5 px-3 text-right">7d Unique</th>
                                     <th className="py-2.5 px-4 text-right">Last Seen</th>
@@ -657,7 +674,7 @@ export default function WirelessMonitorPage() {
                             <tbody className="divide-y divide-slate-800/70 font-mono">
                                 {(activeTab === "dark" ? (data?.goneDarkAps || []) : (data?.busiestAps || [])).length === 0 && (
                                     <tr>
-                                        <td colSpan={7} className="py-10 text-center text-slate-400 font-sans text-xs">
+                                        <td colSpan={9} className="py-10 text-center text-slate-400 font-sans text-xs">
                                             {activeTab === "dark"
                                                 ? "No gone-dark APs detected for the current filters."
                                                 : "No access points match the active filters."}
@@ -683,6 +700,16 @@ export default function WirelessMonitorPage() {
                                                 <span>{ap.apName}</span>
                                             </div>
                                         </td>
+                                        <td className="py-2.5 px-3">
+                                            {ap.upstreamSwitch ? (
+                                                <div className="text-[11px]">
+                                                    <div className="text-sky-300 font-semibold">{ap.upstreamSwitch.switchHostname}</div>
+                                                    <div className="text-[10px] text-slate-500">{ap.upstreamSwitch.switchPort}</div>
+                                                </div>
+                                            ) : (
+                                                <span className="text-slate-600">—</span>
+                                            )}
+                                        </td>
                                         <td className="py-2.5 px-3 text-slate-300">{ap.site} <span className="text-slate-500">/ {ap.idf}</span></td>
                                         <td className="py-2.5 px-3">
                                             <div className="flex items-center gap-1.5">
@@ -690,7 +717,21 @@ export default function WirelessMonitorPage() {
                                                 <span className="text-slate-300">{ap.controller}</span>
                                             </div>
                                         </td>
-                                        <td className="py-2.5 px-3 text-slate-400 max-w-[240px] truncate">{(ap.ssids || []).join(", ") || "—"}</td>
+                                        <td className="py-2.5 px-3 text-slate-400 max-w-[200px] truncate">{(ap.ssids || []).join(", ") || "—"}</td>
+                                        <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                            {typeof ap.avgRssi === "number" ? (
+                                                <div>
+                                                    <span className={ap.avgRssi >= -65 ? "text-emerald-300" : ap.avgRssi >= -72 ? "text-amber-300" : "text-rose-300"}>
+                                                        {ap.avgRssi} dBm
+                                                    </span>
+                                                    {ap.weakClients > 0 && (
+                                                        <div className="text-[9px] text-rose-400">{ap.weakClients} weak</div>
+                                                    )}
+                                                </div>
+                                            ) : (
+                                                <span className="text-slate-600">—</span>
+                                            )}
+                                        </td>
                                         <td className="py-2.5 px-3 text-right">
                                             <span className={`px-2 py-0.5 rounded-full font-bold ${
                                                 ap.activeClients >= 50
@@ -758,11 +799,18 @@ export default function WirelessMonitorPage() {
                                         return (
                                         <tr key={`${cl.macAddress}-${cl.ipAddress}`} className="hover:bg-slate-800/40 transition">
                                             <td className="py-2.5 px-4">
-                                                <div className="flex items-center gap-1.5">
-                                                    <span className={`w-2 h-2 rounded-full ${cl.isActive ? "bg-emerald-400" : "bg-slate-600"}`} />
-                                                    <span className="font-bold text-white">{cl.ipAddress}</span>
-                                                </div>
-                                                <div className="text-[10px] text-slate-400 mt-0.5">{cl.macAddress}</div>
+                                                <EntityHoverTrigger
+                                                    ip={cl.ipAddress}
+                                                    mac={cl.macAddress}
+                                                    ap={cl.apName}
+                                                    onOpenDrawer={setDrawerTarget}
+                                                >
+                                                    <div className="flex items-center gap-1.5">
+                                                        <span className={`w-2 h-2 rounded-full ${cl.isActive ? "bg-emerald-400" : "bg-slate-600"}`} />
+                                                        <span className="font-bold text-white group-hover:text-sky-300 group-hover:underline">{cl.ipAddress}</span>
+                                                    </div>
+                                                    <div className="text-[10px] text-slate-400 group-hover:text-slate-200 mt-0.5">{cl.macAddress}</div>
+                                                </EntityHoverTrigger>
                                             </td>
                                             <td className="py-2.5 px-3">
                                                 <div className={`font-semibold ${vs.text}`}>{cl.apName}</div>
@@ -922,6 +970,8 @@ export default function WirelessMonitorPage() {
                     </div>
                 </div>
             )}
+            {/* Expandable Cross-Platform Entity Enrichment Drawer */}
+            <EntityEnrichmentDrawer target={drawerTarget} onClose={() => setDrawerTarget(null)} />
         </div>
     );
 }
