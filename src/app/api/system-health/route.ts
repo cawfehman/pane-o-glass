@@ -24,9 +24,10 @@ export async function GET() {
             return new NextResponse("Unauthorized", { status: 401 });
         }
 
-        // Check Graylog Node Health
-        const graylogHealth: any[] = [];
-        if (process.env.GRAYLOG_URL && process.env.GRAYLOG_API_TOKEN) {
+        // Run all independent health probes, host metrics, DB queries, and telemetry in parallel
+        const graylogPromise = (async () => {
+            const results: any[] = [];
+            if (!process.env.GRAYLOG_URL || !process.env.GRAYLOG_API_TOKEN) return results;
             const rawUrl = process.env.GRAYLOG_URL;
             const baseUrl = rawUrl.replace(/^"|"$/g, '').endsWith('/') ? rawUrl.replace(/^"|"$/g, '').slice(0, -1) : rawUrl.replace(/^"|"$/g, '');
             const token = process.env.GRAYLOG_API_TOKEN.replace(/^"|"$/g, '');
@@ -35,15 +36,9 @@ export async function GET() {
                 : `Basic ${Buffer.from(`${token}:token`).toString("base64")}`;
             const agent = new https.Agent({ rejectUnauthorized: false });
 
-            // Generate URLs for all 3 nodes if baseUrl contains graylog-01
-            const urlsToQuery: string[] = [];
-            if (baseUrl.includes("graylog-01")) {
-                urlsToQuery.push(baseUrl);
-                urlsToQuery.push(baseUrl.replace("graylog-01", "graylog-02"));
-                urlsToQuery.push(baseUrl.replace("graylog-01", "graylog-03"));
-            } else {
-                urlsToQuery.push(baseUrl);
-            }
+            const urlsToQuery: string[] = baseUrl.includes("graylog-01")
+                ? [baseUrl, baseUrl.replace("graylog-01", "graylog-02"), baseUrl.replace("graylog-01", "graylog-03")]
+                : [baseUrl];
 
             await Promise.all(urlsToQuery.map(async (url) => {
                 const nodeHealth: any = { status: "OFFLINE", url };
@@ -51,20 +46,12 @@ export async function GET() {
                 try {
                     const [sysRes, journalRes] = await Promise.all([
                         axios.get(`${url}/api/system`, {
-                            headers: {
-                                "Authorization": authHeader,
-                                "Accept": "application/json",
-                                "X-Requested-By": "cli"
-                            },
+                            headers: { "Authorization": authHeader, "Accept": "application/json", "X-Requested-By": "cli" },
                             httpsAgent: agent,
                             timeout: 2000
                         }),
                         axios.get(`${url}/api/system/journal`, {
-                            headers: {
-                                "Authorization": authHeader,
-                                "Accept": "application/json",
-                                "X-Requested-By": "cli"
-                            },
+                            headers: { "Authorization": authHeader, "Accept": "application/json", "X-Requested-By": "cli" },
                             httpsAgent: agent,
                             timeout: 2000
                         }).catch(() => null)
@@ -75,7 +62,6 @@ export async function GET() {
                         nodeHealth.latency = `${Date.now() - start}ms`;
                         nodeHealth.version = sysRes.data?.version || "Unknown";
                         nodeHealth.nodeId = sysRes.data?.node_id || "Unknown";
-                        
                         if (journalRes && journalRes.status === 200) {
                             nodeHealth.journal = {
                                 enabled: journalRes.data?.enabled ?? false,
@@ -95,23 +81,60 @@ export async function GET() {
                     nodeHealth.status = "OFFLINE";
                     nodeHealth.error = err.message || "Network timeout";
                 }
-                graylogHealth.push(nodeHealth);
+                results.push(nodeHealth);
             }));
-            
-            // Sort by URL / node name order so order is deterministic
-            graylogHealth.sort((a: any, b: any) => a.url.localeCompare(b.url));
-        }
 
-        // Measure host metrics (CPU, Memory/Swap with /proc/meminfo on Linux, Disk, Load, Node heap)
-        const [cpuPercent, diskUsageInfo, memoryInfo, systemLoad, nodeStats] = await Promise.all([
+            results.sort((a: any, b: any) => a.url.localeCompare(b.url));
+            return results;
+        })();
+
+        const linuxPsPromise = os.platform() === 'linux'
+            ? Promise.all([
+                execAsync('ps -eo pid,ppid,cmd,%mem,%cpu --sort=-%cpu | head -n 11').then(r => parsePsOutput(r.stdout)).catch(() => []),
+                execAsync('ps -eo pid,ppid,cmd,%mem,%cpu --sort=-%mem | head -n 11').then(r => parsePsOutput(r.stdout)).catch(() => [])
+            ])
+            : Promise.resolve([[], []] as [any[], any[]]);
+
+        const [
+            graylogHealth,
+            cpuPercent,
+            [processesCpu, processesMem],
+            totalProbes,
+            cronJobs,
+            topSources,
+            sqliteTelemetry,
+            creditInfo,
+            pendingQueueCount,
+            totalShunCount
+        ] = await Promise.all([
+            graylogPromise,
             getCpuUsagePercent(),
-            Promise.resolve(getDiskUsage()),
-            Promise.resolve(getMemoryUsage()),
-            Promise.resolve(getSystemLoad()),
-            Promise.resolve(getNodeProcessStats())
+            linuxPsPromise,
+            prisma.healthProbe.count().catch(() => 0),
+            prisma.backgroundJob.findMany({ orderBy: { name: 'asc' } }).catch(() => []),
+            prisma.healthProbe.groupBy({
+                by: ['ipAddress'],
+                _count: { ipAddress: true },
+                orderBy: { _count: { ipAddress: 'desc' } },
+                take: 10
+            }).catch(() => []),
+            getSqliteTelemetry().catch((dbErr) => {
+                console.error("[Health] Failed to collect DB telemetry:", dbErr);
+                return null;
+            }),
+            getIpLocateCreditStatus().catch(() => null),
+            prisma.shunDatabaseIp.count({ where: { enrichedAt: null } }).catch(() => 0),
+            prisma.shunDatabaseIp.count().catch(() => 0)
         ]);
 
-        // Metrics Object
+        const diskUsageInfo = getDiskUsage();
+        const memoryInfo = getMemoryUsage();
+        const systemLoad = getSystemLoad();
+        const nodeStats = getNodeProcessStats();
+
+        // In the background, auto-record snapshot for historical trendlines
+        maybeAutoRecordSystemSnapshot().catch(() => {});
+
         const metrics: any = {
             osType: os.type(),
             osRelease: os.release(),
@@ -133,84 +156,25 @@ export async function GET() {
             diskTotalGB: diskUsageInfo.totalGB,
             diskUsedGB: diskUsageInfo.usedGB,
             diskFreeGB: diskUsageInfo.freeGB,
-            processesCpu: [],
-            processesMem: [],
-            totalProbes: 0,
-            topProbes: [],
+            processesCpu,
+            processesMem,
+            totalProbes,
+            cronJobs,
+            topProbes: topSources.map((s: any) => ({
+                ip: s.ipAddress,
+                count: s._count.ipAddress
+            })),
             graylogHealth,
-            rotatingPassword: getRotatingPassword(0)
-        };
-
-        // In the background, auto-record snapshot for historical trendlines
-        maybeAutoRecordSystemSnapshot().catch(() => {});
-
-        // If we are on Linux, we can parse top process listings
-        if (os.platform() === 'linux') {
-            try {
-                // Top 10 CPU Processes
-                const { stdout: psCpuOut } = await execAsync('ps -eo pid,ppid,cmd,%mem,%cpu --sort=-%cpu | head -n 11');
-                metrics.processesCpu = parsePsOutput(psCpuOut);
-
-                // Top 10 Mem Processes
-                const { stdout: psMemOut } = await execAsync('ps -eo pid,ppid,cmd,%mem,%cpu --sort=-%mem | head -n 11');
-                metrics.processesMem = parsePsOutput(psMemOut);
-            } catch (cmdErr) {
-                console.error("Failed to run Linux specific commands:", cmdErr);
-            }
-        }
-
-        // Fetch Probe Stats from SQLite
-        metrics.totalProbes = await prisma.healthProbe.count();
-
-        // Fetch Cron Jobs
-        metrics.cronJobs = await prisma.backgroundJob.findMany({
-            orderBy: { name: 'asc' }
-        });
-
-        const topSources = await prisma.healthProbe.groupBy({
-            by: ['ipAddress'],
-            _count: {
-                ipAddress: true,
-            },
-            orderBy: {
-                _count: {
-                    ipAddress: 'desc',
-                },
-            },
-            take: 10,
-        });
-
-        metrics.topProbes = topSources.map((s) => ({
-            ip: s.ipAddress,
-            count: s._count.ipAddress
-        }));
-
-        // Fetch deep SQLite Database Telemetry & Benchmarks
-        try {
-            metrics.sqlite = await getSqliteTelemetry();
-        } catch (dbErr) {
-            console.error("[Health] Failed to collect SQLite telemetry:", dbErr);
-            metrics.sqlite = null;
-        }
-
-        // Fetch IPLocate API Credit Status (10-minute cache) and Shun Enrichment Queue Backlog
-        try {
-            const [creditInfo, pendingQueueCount, totalShunCount] = await Promise.all([
-                getIpLocateCreditStatus(),
-                prisma.shunDatabaseIp.count({ where: { enrichedAt: null } }).catch(() => 0),
-                prisma.shunDatabaseIp.count().catch(() => 0)
-            ]);
-            metrics.iplocate = creditInfo ? {
+            rotatingPassword: getRotatingPassword(0),
+            sqlite: sqliteTelemetry,
+            iplocate: creditInfo ? {
                 ...creditInfo,
                 queueBacklog: {
                     pending: pendingQueueCount,
                     total: totalShunCount
                 }
-            } : null;
-        } catch (ipLocateErr) {
-            console.error("[Health] Failed to fetch IPLocate credit status:", ipLocateErr);
-            metrics.iplocate = null;
-        }
+            } : null
+        };
 
         return NextResponse.json(metrics);
 

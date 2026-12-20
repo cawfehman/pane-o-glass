@@ -756,14 +756,25 @@ export async function GET(req: NextRequest) {
             });
         }
 
-        // Fetch recent data to parse the last 10 unique successful/failed IPs
-        const recentSuccessEvents = await prisma.vpnEvent.findMany({
-            where: {
-                status: { in: ["SUCCESS", "DISCONNECT"] }
-            },
-            orderBy: { createdAt: "desc" },
-            take: 200
-        });
+        // Fetch recent events in parallel (skip dashboard-only queries during search mode)
+        const [recentSuccessEvents, recentFailedEvents, recentEvents] = isSearchMode
+            ? [[], [], []]
+            : await Promise.all([
+                prisma.vpnEvent.findMany({
+                    where: { status: { in: ["SUCCESS", "DISCONNECT"] } },
+                    orderBy: { createdAt: "desc" },
+                    take: 200
+                }),
+                prisma.vpnEvent.findMany({
+                    where: { status: "FAILURE" },
+                    orderBy: { createdAt: "desc" },
+                    take: 200
+                }),
+                prisma.vpnEvent.findMany({
+                    orderBy: { createdAt: "desc" },
+                    take: 200
+                })
+            ]);
 
         const successfulIps: any[] = [];
         const seenSuccessIps = new Set<string>();
@@ -775,12 +786,6 @@ export async function GET(req: NextRequest) {
             }
         }
 
-        const recentFailedEvents = await prisma.vpnEvent.findMany({
-            where: { status: "FAILURE" },
-            orderBy: { createdAt: "desc" },
-            take: 200
-        });
-
         const failedIps: any[] = [];
         const seenFailedIps = new Set<string>();
         for (const evt of recentFailedEvents) {
@@ -790,11 +795,6 @@ export async function GET(req: NextRequest) {
                 if (failedIps.length >= 10) break;
             }
         }
-
-        const recentEvents = await prisma.vpnEvent.findMany({
-            orderBy: { createdAt: "desc" },
-            take: 200
-        });
 
         // Parse bandwidthScope filter
         const bandwidthScope = searchParams.get("bandwidthScope") || "last30days";
@@ -833,42 +833,67 @@ export async function GET(req: NextRequest) {
         let averageWeekdayUsers = 0;
         let averageWeekendUsers = 0;
 
-        if (!isDesktop) {
-            // Fetch top 10 sessions by upload (bytesSent) and download (bytesReceived) within date filter
-            topUploadEvents = await prisma.vpnEvent.findMany({
-                where: {
-                    bytesSent: { not: null, gt: 0 },
-                    createdAt: bandwidthDateFilter
-                },
-                orderBy: { bytesSent: "desc" },
-                take: 10
-            });
+        if (!isDesktop && !isSearchMode) {
+            const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
-            topDownloadEvents = await prisma.vpnEvent.findMany({
-                where: {
-                    bytesReceived: { not: null, gt: 0 },
-                    createdAt: bandwidthDateFilter
-                },
-                orderBy: { bytesReceived: "desc" },
-                take: 10
-            });
+            // Run all dashboard aggregations in parallel instead of sequentially
+            const [
+                uploadRes,
+                downloadRes,
+                rawFailures,
+                rawIpFailures,
+                rawAsnFailures,
+                recentActiveEvents,
+                dailyUserCounts
+            ] = await Promise.all([
+                prisma.vpnEvent.findMany({
+                    where: { bytesSent: { not: null, gt: 0 }, createdAt: bandwidthDateFilter },
+                    orderBy: { bytesSent: "desc" },
+                    take: 10
+                }),
+                prisma.vpnEvent.findMany({
+                    where: { bytesReceived: { not: null, gt: 0 }, createdAt: bandwidthDateFilter },
+                    orderBy: { bytesReceived: "desc" },
+                    take: 10
+                }),
+                prisma.vpnEvent.groupBy({
+                    by: ['username'],
+                    _count: { username: true },
+                    where: { status: "FAILURE", createdAt: securityDateFilter },
+                    orderBy: { _count: { username: 'desc' } }
+                }),
+                prisma.vpnEvent.groupBy({
+                    by: ['sourceIp'],
+                    _count: { sourceIp: true },
+                    where: { status: "FAILURE", createdAt: securityDateFilter },
+                    orderBy: { _count: { sourceIp: 'desc' } },
+                    take: 25
+                }),
+                prisma.vpnEvent.groupBy({
+                    by: ['ipAsn', 'ipAsName', 'ipAsDomain'],
+                    _count: { ipAsn: true },
+                    where: { status: "FAILURE", ipAsn: { not: null }, createdAt: securityDateFilter },
+                    orderBy: { _count: { ipAsn: 'desc' } },
+                    take: 25
+                }),
+                prisma.vpnEvent.findMany({
+                    where: { status: { in: ["SUCCESS", "DISCONNECT"] }, createdAt: { gte: twentyFourHoursAgo } },
+                    orderBy: { createdAt: "desc" }
+                }),
+                prisma.$queryRaw<{ day: string; unique_users: bigint | number }[]>`
+                    SELECT TO_CHAR("createdAt", 'YYYY-MM-DD') AS day,
+                           COUNT(DISTINCT LOWER(TRIM(username))) AS unique_users
+                    FROM "VpnEvent"
+                    WHERE status = 'SUCCESS'
+                      AND username IS NOT NULL
+                      AND TRIM(username) <> ''
+                      AND LOWER(TRIM(username)) <> 'unknown'
+                    GROUP BY 1
+                `
+            ]);
 
-            // Query grouped failure attempts
-            const rawFailures = await prisma.vpnEvent.groupBy({
-                by: ['username'],
-                _count: {
-                    username: true
-                },
-                where: {
-                    status: "FAILURE",
-                    createdAt: securityDateFilter
-                },
-                orderBy: {
-                    _count: {
-                        username: 'desc'
-                    }
-                }
-            });
+            topUploadEvents = uploadRes;
+            topDownloadEvents = downloadRes;
 
             // Top 25 Failed Usernames (All)
             topFailedUsernames = rawFailures.slice(0, 25).map(f => ({
@@ -885,66 +910,36 @@ export async function GET(req: NextRequest) {
                     count: f._count.username
                 }));
 
-            // Top 25 Failed IPs
-            const rawIpFailures = await prisma.vpnEvent.groupBy({
-                by: ['sourceIp'],
-                _count: {
-                    sourceIp: true
-                },
-                where: {
-                    status: "FAILURE",
-                    createdAt: securityDateFilter
-                },
-                orderBy: {
-                    _count: {
-                        sourceIp: 'desc'
+            // Batch enrich top 25 failed IPs in 1 query instead of 25 sequential queries
+            const topFailedIpList = rawIpFailures.map(f => f.sourceIp);
+            const latestEventsForFailedIps = topFailedIpList.length > 0
+                ? await prisma.vpnEvent.findMany({
+                    where: { sourceIp: { in: topFailedIpList } },
+                    orderBy: { createdAt: "desc" },
+                    distinct: ["sourceIp"],
+                    select: {
+                        sourceIp: true,
+                        ipAsn: true,
+                        ipAsName: true,
+                        ipAsDomain: true,
+                        ipCountry: true,
+                        ipCountryCode: true,
                     }
-                },
-                take: 25
-            });
-
-            topFailedIps = await Promise.all(
-                rawIpFailures.map(async (f) => {
-                    const latestEvent = await prisma.vpnEvent.findFirst({
-                        where: { sourceIp: f.sourceIp },
-                        orderBy: { createdAt: "desc" },
-                        select: {
-                            ipAsn: true,
-                            ipAsName: true,
-                            ipAsDomain: true,
-                            ipCountry: true,
-                            ipCountryCode: true,
-                        }
-                    });
-                    return {
-                        sourceIp: f.sourceIp,
-                        count: f._count.sourceIp,
-                        ipAsn: latestEvent?.ipAsn || null,
-                        ipAsName: latestEvent?.ipAsName || null,
-                        ipAsDomain: latestEvent?.ipAsDomain || null,
-                        ipCountry: latestEvent?.ipCountry || null,
-                        ipCountryCode: latestEvent?.ipCountryCode || null,
-                    };
                 })
-            );
+                : [];
+            const failedIpMetaMap = new Map(latestEventsForFailedIps.map(e => [e.sourceIp, e]));
 
-            // Top 25 Failed ASNs
-            const rawAsnFailures = await prisma.vpnEvent.groupBy({
-                by: ['ipAsn', 'ipAsName', 'ipAsDomain'],
-                _count: {
-                    ipAsn: true
-                },
-                where: {
-                    status: "FAILURE",
-                    ipAsn: { not: null },
-                    createdAt: securityDateFilter
-                },
-                orderBy: {
-                    _count: {
-                        ipAsn: 'desc'
-                    }
-                },
-                take: 25
+            topFailedIps = rawIpFailures.map(f => {
+                const latestEvent = failedIpMetaMap.get(f.sourceIp);
+                return {
+                    sourceIp: f.sourceIp,
+                    count: f._count.sourceIp,
+                    ipAsn: latestEvent?.ipAsn || null,
+                    ipAsName: latestEvent?.ipAsName || null,
+                    ipAsDomain: latestEvent?.ipAsDomain || null,
+                    ipCountry: latestEvent?.ipCountry || null,
+                    ipCountryCode: latestEvent?.ipCountryCode || null,
+                };
             });
 
             topFailedAsns = rawAsnFailures.map(f => ({
@@ -955,16 +950,6 @@ export async function GET(req: NextRequest) {
             }));
 
             // 1. Current Active Sessions Count
-            // Query events from the last 24 hours to evaluate active tunnels (session limits prevent longer connections)
-            const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
-            const recentActiveEvents = await prisma.vpnEvent.findMany({
-                where: {
-                    status: { in: ["SUCCESS", "DISCONNECT"] },
-                    createdAt: { gte: twentyFourHoursAgo }
-                },
-                orderBy: { createdAt: "desc" }
-            });
-
             const activeSessionsMap = new Map<string, any>();
             const seenPairs = new Set<string>();
             for (const evt of recentActiveEvents) {
@@ -986,45 +971,30 @@ export async function GET(req: NextRequest) {
                 successfulIps.push(evt);
             });
 
-            // 2. Peak All-Time Unique Users in a 24-hour Calendar Day (Option B)
-            // Fetch all success events to group by calendar day
-            const allSuccessEvents = await prisma.vpnEvent.findMany({
-                where: { status: "SUCCESS" },
-                select: { username: true, createdAt: true }
-            });
-
-            const dailyUniqueUsers = new Map<string, Set<string>>();
-            for (const evt of allSuccessEvents) {
-                const username = evt.username?.trim();
-                if (!username || username.toLowerCase() === "unknown") continue;
-                const dateStr = evt.createdAt.toISOString().split("T")[0]; // YYYY-MM-DD
-                if (!dailyUniqueUsers.has(dateStr)) {
-                    dailyUniqueUsers.set(dateStr, new Set());
-                }
-                dailyUniqueUsers.get(dateStr)!.add(username);
-            }
-
+            // 2. Peak All-Time Unique Users in a 24-hour Calendar Day (computed in PostgreSQL)
             let weekdaySum = 0;
             let weekdayCount = 0;
             let weekendSum = 0;
             let weekendCount = 0;
 
-            for (const [dateStr, usersSet] of dailyUniqueUsers.entries()) {
-                if (usersSet.size > peakUniqueUsers24h) {
-                    peakUniqueUsers24h = usersSet.size;
+            for (const row of dailyUserCounts) {
+                const count = Number(row.unique_users || 0);
+                const dateStr = row.day;
+                if (count > peakUniqueUsers24h) {
+                    peakUniqueUsers24h = count;
                     peakUniqueUsers24hDate = dateStr;
                 }
 
                 const [year, month, day] = dateStr.split("-");
                 const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
-                const dayOfWeek = date.getUTCDay(); // 0 is Sunday, 6 is Saturday
+                const dayOfWeek = date.getUTCDay();
                 const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
 
                 if (isWeekend) {
-                    weekendSum += usersSet.size;
+                    weekendSum += count;
                     weekendCount++;
                 } else {
-                    weekdaySum += usersSet.size;
+                    weekdaySum += count;
                     weekdayCount++;
                 }
             }
@@ -1069,8 +1039,20 @@ export async function GET(req: NextRequest) {
             }
         }));
 
-        // Retrieve and format the complete IP Geolocation cache
-        const caches = await prisma.ipLookupCache.findMany();
+        // Retrieve IP Geolocation cache ONLY for IPs actually present in this response (prevents multi-MB full-table dumps)
+        const neededIps = Array.from(new Set([
+            ...successfulIps.map(e => e.sourceIp),
+            ...failedIps.map(e => e.sourceIp),
+            ...recentEvents.map(e => e.sourceIp),
+            ...topUploadEvents.map(e => e.sourceIp),
+            ...topDownloadEvents.map(e => e.sourceIp),
+            ...topFailedIps.map(e => e.sourceIp),
+            ...results.map(e => e.sourceIp)
+        ].filter(Boolean)));
+
+        const caches = neededIps.length > 0
+            ? await prisma.ipLookupCache.findMany({ where: { ip: { in: neededIps } } })
+            : [];
         const ipCache: Record<string, any> = {};
         for (const entry of caches) {
             try {
