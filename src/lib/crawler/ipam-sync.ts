@@ -407,8 +407,10 @@ export async function syncSnapshotIpSightings(
 
     if (rows.length === 0) return 0;
 
-    // Replace any existing rows for this snapshotId (idempotent) & insert in batches of 1000
-    await prisma.crawlerIpSighting.deleteMany({ where: { snapshotId } });
+    // Replace any existing wired rows for this snapshotId (preserve WIRELESS sightings!)
+    await prisma.crawlerIpSighting.deleteMany({
+        where: { snapshotId, recordType: { in: ["ARP", "SVI", "INTERFACE"] } }
+    });
     const BATCH = 1000;
     for (let i = 0; i < rows.length; i += BATCH) {
         await prisma.crawlerIpSighting.createMany({
@@ -430,8 +432,10 @@ export async function syncSnapshotIpSightings(
  * when the table is empty (runs once transparently on first IPAM tab load).
  */
 export async function ensureIpSightingsBackfilled(prisma: PrismaClient): Promise<number> {
-    const existingCount = await prisma.crawlerIpSighting.count();
-    if (existingCount > 0) return existingCount;
+    const existingWiredCount = await prisma.crawlerIpSighting.count({
+        where: { recordType: { in: ["ARP", "SVI", "INTERFACE"] } }
+    });
+    if (existingWiredCount > 0) return existingWiredCount;
 
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     const recentSnapshots = await prisma.crawlSnapshot.findMany({
@@ -452,6 +456,7 @@ export async function ensureIpSightingsBackfilled(prisma: PrismaClient): Promise
                 site: true,
                 idf: true,
                 interfaces: true,
+                routes: true,
                 arpTable: true,
                 cdpNeighbors: true
             }
