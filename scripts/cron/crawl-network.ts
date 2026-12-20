@@ -228,6 +228,25 @@ async function run() {
     }
 
     const startTime = Date.now();
+    const runsDir = path.join(crawlerDir, "logs", "runs");
+    try { fs.mkdirSync(runsDir, { recursive: true }); } catch {}
+
+    const maskLine = (line: string) =>
+        line.replace(/((?:password|passwd|pwd|secret)\s*[:=]\s*)(\S+)/gi, "$1[REDACTED]");
+
+    const runLogLines: string[] = [
+        `============================================================`,
+        `  NETCRAWL NIGHTLY CRON EXECUTION AUDIT LOG`,
+        `============================================================`,
+        `Timestamp:    ${new Date().toISOString()}`,
+        `Triggered By: Nightly Cron (Scheduled)`,
+        `Seed Devices: ${seeds.join(", ")}`,
+        `Profile:      ${profile.toUpperCase()}`,
+        `Max Hops:     ${maxHops}`,
+        `Workers:      ${workers}`,
+        `Python Exec:  ${pythonBin}`,
+        `============================================================\n`
+    ];
 
     try {
         await new Promise<void>((resolve, reject) => {
@@ -246,22 +265,27 @@ async function run() {
             proc.stdout.on("data", (chunk: Buffer) => {
                 const text = chunk.toString("utf-8");
                 for (const line of text.split(/\r?\n/).filter(l => l.trim().length > 0)) {
-                    console.log(`  [CRAWLER] ${line.trim()}`);
+                    const clean = maskLine(line.trim());
+                    runLogLines.push(`[${new Date().toISOString().substring(11, 19)}] ${clean}`);
+                    console.log(`  [CRAWLER] ${clean}`);
                 }
             });
 
             proc.stderr.on("data", (chunk: Buffer) => {
                 const text = chunk.toString("utf-8");
                 for (const line of text.split(/\r?\n/).filter(l => l.trim().length > 0)) {
-                    console.error(`  [STDERR] ${line.trim()}`);
+                    const clean = maskLine(line.trim());
+                    runLogLines.push(`[${new Date().toISOString().substring(11, 19)}] [STDERR] ${clean}`);
+                    console.error(`  [STDERR] ${clean}`);
                 }
             });
 
             proc.on("error", (err) => reject(new Error(`Failed to spawn crawler process: ${err.message}`)));
 
-            proc.on("close", (code) => {
+            proc.on("close", (code, signal) => {
+                runLogLines.push(`\n[EXIT] Process exited with return code: ${code} (signal: ${signal || "none"})`);
                 if (code === 0) resolve();
-                else reject(new Error(`Crawler process exited with error code ${code}`));
+                else reject(new Error(`Crawler process exited with ${signal ? `signal ${signal}` : `error code ${code}`}`));
             });
         });
 
@@ -467,6 +491,20 @@ async function run() {
 
         // Update BackgroundJob status for System Health dashboard
         const summaryMsg = `Snapshot #${newSnapshot.snapshotNumber}: Discovered ${rawDevices.length} devices (${newSnapshot.totalReachable} reachable, ${newSnapshot.totalUnreachable} unreachable) in ${durationSeconds.toFixed(1)}s.`;
+
+        // Save per-snapshot execution log for the GUI Crawl Logs viewer (and prune logs >30 days)
+        try {
+            runLogLines.push(`[${new Date().toISOString().substring(11, 19)}] [SUCCESS] ${summaryMsg}`);
+            fs.writeFileSync(path.join(runsDir, `crawl_snapshot_${newSnapshot.id}.log`), runLogLines.join("\n"), "utf-8");
+            const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+            for (const f of fs.readdirSync(runsDir)) {
+                const full = path.join(runsDir, f);
+                try {
+                    if (fs.statSync(full).mtimeMs < cutoff) fs.unlinkSync(full);
+                } catch {}
+            }
+        } catch {}
+
         await prisma.backgroundJob.upsert({
             where: { name: "Network Crawler" },
             create: {
@@ -497,6 +535,10 @@ async function run() {
 
     } catch (err: any) {
         console.error(`[${new Date().toISOString()}] [ERROR] Nightly crawl failed:`, err);
+        try {
+            runLogLines.push(`[${new Date().toISOString().substring(11, 19)}] [ERROR] ${err.message || String(err)}`);
+            fs.writeFileSync(path.join(runsDir, `crawl_error_${Date.now()}.log`), runLogLines.join("\n"), "utf-8");
+        } catch {}
         await prisma.backgroundJob.upsert({
             where: { name: "Network Crawler" },
             create: {
