@@ -730,6 +730,15 @@ export async function POST(request: NextRequest) {
         ];
 
         const encoder = new TextEncoder();
+        let activeProc: ReturnType<typeof spawn> | null = null;
+        let keepAliveTimer: NodeJS.Timeout | null = null;
+        const stopKeepAlive = () => {
+            if (keepAliveTimer) {
+                clearInterval(keepAliveTimer);
+                keepAliveTimer = null;
+            }
+        };
+
         const stream = new ReadableStream({
             start(controller) {
                 const sendEvent = (obj: any) => {
@@ -739,6 +748,15 @@ export async function POST(request: NextRequest) {
                         // stream might be closed by client
                     }
                 };
+
+                // Send SSE keepalive comments every 15s so Nginx/proxies never time out during quiet SSH waits
+                keepAliveTimer = setInterval(() => {
+                    try {
+                        controller.enqueue(encoder.encode(`: keepalive\n\n`));
+                    } catch {
+                        stopKeepAlive();
+                    }
+                }, 15000);
 
                 const logAndSend = (type: string, message: string) => {
                     const stamped = `[${new Date().toISOString().substring(11, 19)}] [${type.toUpperCase()}] ${message}`;
@@ -760,17 +778,7 @@ export async function POST(request: NextRequest) {
                         ...customEnv
                     }
                 });
-
-                // Abort process if client disconnects
-                request.signal.addEventListener("abort", () => {
-                    try {
-                        proc.kill();
-                    } catch {
-                        // ignore
-                    } finally {
-                        releaseLockOnce();
-                    }
-                });
+                activeProc = proc;
 
                 proc.stdout.on("data", (chunk: Buffer) => {
                     const text = chunk.toString("utf-8");
@@ -793,6 +801,8 @@ export async function POST(request: NextRequest) {
                 });
 
                 proc.on("error", (err) => {
+                    stopKeepAlive();
+                    activeProc = null;
                     const errMsg = `Failed to spawn crawler binary (${pythonBin}): ${err.message}`;
                     runLogLines.push(`[ERROR] ${errMsg}`);
                     sendEvent({ type: "error", error: errMsg });
@@ -804,11 +814,14 @@ export async function POST(request: NextRequest) {
                     try { controller.close(); } catch {}
                 });
 
-                proc.on("close", async (code) => {
-                    runLogLines.push(`\n[EXIT] Process exited with return code: ${code}`);
+                proc.on("close", async (code, signal) => {
+                    stopKeepAlive();
+                    activeProc = null;
+                    runLogLines.push(`\n[EXIT] Process exited with return code: ${code} (signal: ${signal || "none"})`);
 
                     if (code !== 0) {
-                        const errMsg = `Crawler process exited with error code ${code}. Review logs above for details.`;
+                        const reason = signal ? `signal ${signal}` : `error code ${code}`;
+                        const errMsg = `Crawler process exited with ${reason}. Review logs above for details.`;
                         sendEvent({ type: "error", error: errMsg });
                         try {
                             const errLogFile = path.join(runsDir, `crawl_error_${Date.now()}.log`);
@@ -868,6 +881,16 @@ export async function POST(request: NextRequest) {
                         try { controller.close(); } catch {}
                     }
                 });
+            },
+            cancel() {
+                // Only fires when the client actually aborts/closes the SSE response stream
+                stopKeepAlive();
+                runLogLines.push(`[${new Date().toISOString().substring(11, 19)}] [ABORT] SSE stream closed by client — terminating crawler.`);
+                if (activeProc) {
+                    try { activeProc.kill("SIGTERM"); } catch {}
+                    activeProc = null;
+                }
+                releaseLockOnce();
             }
         });
 
@@ -875,7 +898,8 @@ export async function POST(request: NextRequest) {
             headers: {
                 "Content-Type": "text/event-stream; charset=utf-8",
                 "Cache-Control": "no-cache, no-transform",
-                "Connection": "keep-alive"
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no"
             }
         });
     } catch (error: any) {
