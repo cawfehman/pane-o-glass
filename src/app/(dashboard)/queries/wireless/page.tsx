@@ -45,6 +45,38 @@ function downloadCsv(filename: string, headers: string[], rows: Array<Array<stri
     URL.revokeObjectURL(url);
 }
 
+function getVendorStyle(vendor?: string | null) {
+    const v = String(vendor || "").toLowerCase();
+    if (v.includes("meraki")) {
+        return {
+            label: "Meraki",
+            dot: "bg-emerald-400",
+            text: "text-emerald-400",
+            badge: "bg-emerald-500/15 text-emerald-300 border border-emerald-500/35",
+            cardSelected: "bg-emerald-950/50 border-emerald-500 border-l-emerald-400",
+            cardIdle: "bg-slate-950/70 border-slate-800 border-l-emerald-500/80 hover:border-emerald-700/70"
+        };
+    }
+    if (v.includes("aruba")) {
+        return {
+            label: "Aruba",
+            dot: "bg-orange-400",
+            text: "text-orange-400",
+            badge: "bg-orange-500/15 text-orange-300 border border-orange-500/35",
+            cardSelected: "bg-orange-950/50 border-orange-500 border-l-orange-400",
+            cardIdle: "bg-slate-950/70 border-slate-800 border-l-orange-500/80 hover:border-orange-700/70"
+        };
+    }
+    return {
+        label: vendor || "Cisco",
+        dot: "bg-sky-400",
+        text: "text-sky-400",
+        badge: "bg-sky-500/15 text-sky-300 border border-sky-500/35",
+        cardSelected: "bg-sky-950/50 border-sky-500 border-l-sky-400",
+        cardIdle: "bg-slate-950/70 border-slate-800 border-l-sky-500/80 hover:border-sky-700/70"
+    };
+}
+
 export default function WirelessMonitorPage() {
     const [windowParam, setWindowParam] = useState<"live" | "24h" | "7d" | "30d">("24h");
     const [activeTab, setActiveTab] = useState<"aps" | "dark" | "clients">("aps");
@@ -195,8 +227,14 @@ export default function WirelessMonitorPage() {
                     <div>
                         <h1 className="text-lg font-bold text-white tracking-tight flex items-center gap-2 flex-wrap">
                             Enterprise Wireless Monitor
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-sky-500/10 text-sky-300 border border-sky-500/30">
-                                Cisco 8540 • Aruba • Meraki
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/35">
+                                Cisco
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-orange-500/15 text-orange-300 border border-orange-500/35">
+                                Aruba
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
+                                Meraki
                             </span>
                         </h1>
                         <p className="text-xs text-slate-400">
@@ -334,6 +372,7 @@ export default function WirelessMonitorPage() {
                         <div className="space-y-2 max-h-56 overflow-y-auto custom-scrollbar pr-1">
                             {(data?.controllers || []).map((c: any) => {
                                 const isSel = controllerFilter === c.name;
+                                const vs = getVendorStyle(c.vendor);
                                 return (
                                     <button
                                         key={c.name}
@@ -346,16 +385,22 @@ export default function WirelessMonitorPage() {
                                             if (activeTab === "dark") setActiveTab("aps");
                                             setPage(1);
                                         }}
-                                        className={`w-full text-left p-2.5 rounded-xl border transition cursor-pointer flex items-center justify-between gap-2 ${
-                                            isSel ? "bg-blue-950/60 border-blue-500" : "bg-slate-950/70 border-slate-800 hover:border-slate-700"
+                                        className={`w-full text-left p-2.5 rounded-xl border border-l-4 transition cursor-pointer flex items-center justify-between gap-2 ${
+                                            isSel ? vs.cardSelected : vs.cardIdle
                                         }`}
                                     >
                                         <div className="min-w-0">
-                                            <div className="text-xs font-mono font-bold text-white truncate">{c.name}</div>
-                                            <div className="text-[10px] text-slate-400">{c.vendor} • {c.apCount} APs</div>
+                                            <div className="text-xs font-mono font-bold text-white truncate flex items-center gap-1.5">
+                                                <span className={`w-2 h-2 rounded-full shrink-0 ${vs.dot}`} />
+                                                <span className="truncate">{c.name}</span>
+                                            </div>
+                                            <div className="text-[10px] text-slate-400 flex items-center gap-1.5 mt-0.5">
+                                                <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${vs.badge}`}>{vs.label}</span>
+                                                <span>{c.apCount} APs</span>
+                                            </div>
                                         </div>
                                         <div className="text-right font-mono shrink-0">
-                                            <div className="text-sm font-bold text-emerald-400">{c.activeClients.toLocaleString()}</div>
+                                            <div className={`text-sm font-bold ${vs.text}`}>{c.activeClients.toLocaleString()}</div>
                                             <div className="text-[10px] text-slate-500">{c.windowClients.toLocaleString()} ({windowParam})</div>
                                         </div>
                                     </button>
@@ -551,15 +596,27 @@ export default function WirelessMonitorPage() {
                                         </td>
                                     </tr>
                                 )}
-                                {(activeTab === "dark" ? (data?.goneDarkAps || []) : (data?.busiestAps || [])).map((ap: any) => (
+                                {(activeTab === "dark" ? (data?.goneDarkAps || []) : (data?.busiestAps || [])).map((ap: any) => {
+                                    const vs = getVendorStyle(ap.vendor);
+                                    return (
                                     <tr
                                         key={ap.apName}
                                         onClick={() => { setApFilter(ap.apName); setActiveTab("clients"); setPage(1); }}
                                         className="hover:bg-slate-800/50 transition cursor-pointer"
                                     >
-                                        <td className="py-2.5 px-4 font-bold text-white">{ap.apName}</td>
+                                        <td className="py-2.5 px-4 font-bold text-white">
+                                            <div className="flex items-center gap-2">
+                                                <span className={`w-2 h-2 rounded-full shrink-0 ${vs.dot}`} />
+                                                <span>{ap.apName}</span>
+                                            </div>
+                                        </td>
                                         <td className="py-2.5 px-3 text-slate-300">{ap.site} <span className="text-slate-500">/ {ap.idf}</span></td>
-                                        <td className="py-2.5 px-3 text-slate-400">{ap.controller}</td>
+                                        <td className="py-2.5 px-3">
+                                            <div className="flex items-center gap-1.5">
+                                                <span className={`px-1.5 py-0.5 rounded text-[9px] font-sans font-semibold ${vs.badge}`}>{vs.label}</span>
+                                                <span className="text-slate-300">{ap.controller}</span>
+                                            </div>
+                                        </td>
                                         <td className="py-2.5 px-3 text-slate-400 max-w-[240px] truncate">{(ap.ssids || []).join(", ") || "—"}</td>
                                         <td className="py-2.5 px-3 text-right">
                                             <span className={`px-2 py-0.5 rounded-full font-bold ${
@@ -577,7 +634,8 @@ export default function WirelessMonitorPage() {
                                         <td className="py-2.5 px-3 text-right text-slate-300">{ap.recent7dClients}</td>
                                         <td className="py-2.5 px-4 text-right text-slate-400">{formatTime(ap.lastSeen)}</td>
                                     </tr>
-                                ))}
+                                    );
+                                })}
                             </tbody>
                         </table>
                     </div>
@@ -622,7 +680,9 @@ export default function WirelessMonitorPage() {
                                             </td>
                                         </tr>
                                     )}
-                                    {paginatedClients.map((cl: any) => (
+                                    {paginatedClients.map((cl: any) => {
+                                        const vs = getVendorStyle(cl.vendor);
+                                        return (
                                         <tr key={`${cl.macAddress}-${cl.ipAddress}`} className="hover:bg-slate-800/40 transition">
                                             <td className="py-2.5 px-4">
                                                 <div className="flex items-center gap-1.5">
@@ -632,7 +692,7 @@ export default function WirelessMonitorPage() {
                                                 <div className="text-[10px] text-slate-400 mt-0.5">{cl.macAddress}</div>
                                             </td>
                                             <td className="py-2.5 px-3">
-                                                <div className="text-sky-300 font-semibold">{cl.apName}</div>
+                                                <div className={`font-semibold ${vs.text}`}>{cl.apName}</div>
                                                 {cl.roamCount > 1 && (
                                                     <div className="text-[10px] text-purple-300">Roamed {cl.roamCount} APs</div>
                                                 )}
@@ -642,7 +702,12 @@ export default function WirelessMonitorPage() {
                                                 <div className="text-[10px] text-slate-500">{cl.vlan}</div>
                                             </td>
                                             <td className="py-2.5 px-3 text-slate-300">{cl.site} <span className="text-slate-500">/ {cl.idf}</span></td>
-                                            <td className="py-2.5 px-3 text-slate-400">{cl.controller}</td>
+                                            <td className="py-2.5 px-3">
+                                                <div className="flex items-center gap-1.5">
+                                                    <span className={`px-1.5 py-0.5 rounded text-[9px] font-sans font-semibold ${vs.badge}`}>{vs.label}</span>
+                                                    <span className="text-slate-300">{cl.controller}</span>
+                                                </div>
+                                            </td>
                                             <td className="py-2.5 px-3 text-slate-400">{formatTime(cl.lastSeen)}</td>
                                             <td className="py-2.5 px-4 text-right font-sans">
                                                 {cl.vendor === "Cisco AireOS" && cl.macAddress && cl.macAddress !== "—" ? (
@@ -655,11 +720,12 @@ export default function WirelessMonitorPage() {
                                                         <span>Check RSSI</span>
                                                     </button>
                                                 ) : (
-                                                    <span className="text-[10px] text-slate-600">{cl.vendor}</span>
+                                                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${vs.badge}`}>{vs.label}</span>
                                                 )}
                                             </td>
                                         </tr>
-                                    ))}
+                                        );
+                                    })}
                                 </tbody>
                             </table>
                         </div>
