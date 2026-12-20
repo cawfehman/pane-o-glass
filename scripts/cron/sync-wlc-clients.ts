@@ -155,6 +155,94 @@ async function pollController(ctrl: WlcTarget, community: string) {
     return { apCount: apNameByMac.size, clients };
 }
 
+async function pollArubaController(ctrl: WlcTarget, community: string) {
+    // Aruba WLSX-USER-MIB (wlsxUserEntry: .1.3.6.1.4.1.14823.2.2.1.4.1.2.1)
+    // Index suffix is <6-octet-MAC>.<4-octet-IP>
+    const OID_USER_IP = ".1.3.6.1.4.1.14823.2.2.1.4.1.2.1.3";
+    const OID_USER_AP = ".1.3.6.1.4.1.14823.2.2.1.4.1.2.1.6";
+    const OID_USER_ESSID = ".1.3.6.1.4.1.14823.2.2.1.4.1.2.1.12";
+    const OID_USER_VLAN = ".1.3.6.1.4.1.14823.2.2.1.4.1.2.1.24";
+
+    const [ipRows, apRows, ssidRows, vlanRows] = await Promise.all([
+        snmpWalkOid(ctrl.ip, community, OID_USER_IP),
+        snmpWalkOid(ctrl.ip, community, OID_USER_AP),
+        snmpWalkOid(ctrl.ip, community, OID_USER_ESSID),
+        snmpWalkOid(ctrl.ip, community, OID_USER_VLAN)
+    ]);
+
+    const extractIndex = (oid: string, prefix: string): string | null => {
+        const cleanOid = oid.startsWith(".") ? oid : `.${oid}`;
+        const cleanPrefix = prefix.startsWith(".") ? prefix : `.${prefix}`;
+        return cleanOid.startsWith(cleanPrefix + ".") ? cleanOid.slice(cleanPrefix.length + 1) : null;
+    };
+
+    const indexToMac = (idx: string): string | null => {
+        const parts = idx.split(".").map(n => parseInt(n, 10));
+        if (parts.length < 6 || parts.slice(0, 6).some(n => isNaN(n) || n < 0 || n > 255)) return null;
+        return parts.slice(0, 6).map(n => n.toString(16).padStart(2, "0")).join(":");
+    };
+
+    const apByIdx = new Map<string, string>();
+    const seenAps = new Set<string>();
+    for (const r of apRows) {
+        const idx = extractIndex(r.oid, OID_USER_AP);
+        if (idx && r.value) {
+            const ap = r.value.trim();
+            apByIdx.set(idx, ap);
+            seenAps.add(ap);
+        }
+    }
+
+    const ssidByIdx = new Map<string, string>();
+    for (const r of ssidRows) {
+        const idx = extractIndex(r.oid, OID_USER_ESSID);
+        if (idx && r.value) ssidByIdx.set(idx, r.value.trim());
+    }
+
+    const vlanByIdx = new Map<string, string>();
+    for (const r of vlanRows) {
+        const idx = extractIndex(r.oid, OID_USER_VLAN);
+        if (idx && r.value) vlanByIdx.set(idx, `VLAN ${r.value.trim()}`);
+    }
+
+    const clients: Array<{
+        ip: string;
+        mac: string;
+        wlcName: string;
+        apName: string | null;
+        ssid: string | null;
+        wlcIntf: string | null;
+        site: string | null;
+        idf: string | null;
+    }> = [];
+
+    const ipv4Re = /^(\d{1,3}\.){3}\d{1,3}$/;
+    for (const r of ipRows) {
+        const ip = r.value.trim();
+        if (!ip || ip === "0.0.0.0" || !ipv4Re.test(ip)) continue;
+        const idx = extractIndex(r.oid, OID_USER_IP);
+        if (!idx) continue;
+        const mac = indexToMac(idx);
+        if (!mac) continue;
+        const apName = apByIdx.get(idx) || null;
+        const ssid = ssidByIdx.get(idx) || null;
+        const vlan = vlanByIdx.get(idx) || null;
+        const derived = deriveSiteAndIdfFromAp(apName);
+        clients.push({
+            ip,
+            mac,
+            wlcName: ctrl.name,
+            apName: apName || ctrl.name,
+            ssid,
+            wlcIntf: vlan,
+            site: "CRM",
+            idf: derived.idf || "WIFI"
+        });
+    }
+
+    return { apCount: seenAps.size, clients };
+}
+
 async function pollMerakiWireless(apiKey: string) {
     const clients: Array<{
         ip: string;
@@ -247,9 +335,16 @@ async function run() {
     if (ambIp) controllers.push({ name: "KEL-2MC-WLC-AMB", ip: ambIp });
     if (wlc9800Ip) controllers.push({ name: "WLC-AMB-9800", ip: wlc9800Ip });
 
+    const arubaIps = cleanEnv(process.env.ARUBA_WLC_IP).split(",").map(s => s.trim()).filter(Boolean);
+    const arubaComm = cleanEnv(process.env.ARUBA_SNMP_COMMUNITY) || community;
+    const arubaControllers: WlcTarget[] = arubaIps.map((ip, i) => ({
+        name: arubaIps.length > 1 ? `CRMC-ARUBA-WLC-${i + 1}` : "CRMC-ARUBA-WLC",
+        ip
+    }));
+
     const merakiApiKey = cleanEnv(process.env.MERAKI_API_KEY);
-    if (controllers.length === 0 && !merakiApiKey) {
-        console.warn("[WLC-SYNC] No WLC IPs or MERAKI_API_KEY configured in .env.");
+    if (controllers.length === 0 && arubaControllers.length === 0 && !merakiApiKey) {
+        console.warn("[WLC-SYNC] No WLC IPs, ARUBA_WLC_IP, or MERAKI_API_KEY configured in .env.");
         process.exit(0);
     }
 
@@ -263,12 +358,20 @@ async function run() {
             process.exit(0);
         }
 
-        const [ciscoResults, merakiResult] = await Promise.all([
+        const [ciscoResults, arubaResults, merakiResult] = await Promise.all([
             Promise.all(controllers.map(c => pollController(c, community))),
+            Promise.all(arubaControllers.map(c => pollArubaController(c, arubaComm))),
             pollMerakiWireless(merakiApiKey)
         ]);
-        const allClients = [...ciscoResults.flatMap(r => r.clients), ...merakiResult.clients];
-        const totalAps = ciscoResults.reduce((sum, r) => sum + r.apCount, 0) + merakiResult.apCount;
+        const allClients = [
+            ...ciscoResults.flatMap(r => r.clients),
+            ...arubaResults.flatMap(r => r.clients),
+            ...merakiResult.clients
+        ];
+        const totalAps =
+            ciscoResults.reduce((sum, r) => sum + r.apCount, 0) +
+            arubaResults.reduce((sum, r) => sum + r.apCount, 0) +
+            merakiResult.apCount;
 
         const now = new Date();
         const startOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
