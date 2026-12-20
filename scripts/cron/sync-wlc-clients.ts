@@ -13,6 +13,7 @@ hydrateEncryptedEnv();
 
 import { execFile } from "child_process";
 import { promisify } from "util";
+import axios from "axios";
 import { prisma } from "@/lib/prisma";
 
 const execFileAsync = promisify(execFile);
@@ -154,6 +155,82 @@ async function pollController(ctrl: WlcTarget, community: string) {
     return { apCount: apNameByMac.size, clients };
 }
 
+async function pollMerakiWireless(apiKey: string) {
+    const clients: Array<{
+        ip: string;
+        mac: string;
+        wlcName: string;
+        apName: string | null;
+        ssid: string | null;
+        wlcIntf: string | null;
+        site: string | null;
+        idf: string | null;
+    }> = [];
+
+    if (!apiKey) return { apCount: 0, clients };
+
+    const headers = {
+        "X-Cisco-Meraki-API-Key": apiKey,
+        "Accept": "application/json"
+    };
+    const ipv4Re = /^(\d{1,3}\.){3}\d{1,3}$/;
+    const seenAps = new Set<string>();
+
+    try {
+        const orgsRes = await axios.get("https://api.meraki.com/api/v1/organizations", { headers, timeout: 15000 });
+        const orgs = Array.isArray(orgsRes.data) ? orgsRes.data : [];
+
+        for (const org of orgs) {
+            const netsRes = await axios.get(`https://api.meraki.com/api/v1/organizations/${org.id}/networks`, { headers, timeout: 15000 }).catch(() => null);
+            const networks = Array.isArray(netsRes?.data) ? netsRes.data : [];
+            const wirelessNets = networks.filter((n: any) =>
+                Array.isArray(n.productTypes) && n.productTypes.includes("wireless")
+            );
+
+            for (const net of wirelessNets) {
+                const clRes = await axios.get(
+                    `https://api.meraki.com/api/v1/networks/${net.id}/clients?timespan=2400&perPage=1000`,
+                    { headers, timeout: 20000 }
+                ).catch(() => null);
+                const rawClients = Array.isArray(clRes?.data) ? clRes.data : [];
+
+                for (const cl of rawClients) {
+                    // Only wireless clients (have ssid or wireless connection)
+                    if (!cl?.ssid && String(cl?.recentDeviceConnection || "").toLowerCase() !== "wireless") continue;
+                    const ip = String(cl.ip || "").trim();
+                    const mac = parseHexMacValue(String(cl.mac || ""));
+                    if (!ip || !mac || ip === "0.0.0.0" || !ipv4Re.test(ip)) continue;
+
+                    const apName = String(cl.recentDeviceName || "").trim() || null;
+                    if (apName) seenAps.add(apName);
+                    const ssid = String(cl.ssid || "").trim() || null;
+                    const vlan = cl.vlan !== undefined && cl.vlan !== null ? `VLAN ${cl.vlan}` : null;
+                    const derived = deriveSiteAndIdfFromAp(apName || String(net.name || ""));
+                    const netLower = String(net.name || "").toLowerCase();
+                    const site = (netLower.includes("crmc") || netLower.includes("cape"))
+                        ? "CRM"
+                        : (derived.site || "MERAKI");
+
+                    clients.push({
+                        ip,
+                        mac,
+                        wlcName: `Meraki (${net.name || "Wireless"})`,
+                        apName: apName || `Meraki AP (${net.name || "Wireless"})`,
+                        ssid,
+                        wlcIntf: vlan,
+                        site,
+                        idf: derived.idf || "WIFI"
+                    });
+                }
+            }
+        }
+    } catch (err: any) {
+        console.warn(`[WLC-SYNC] Meraki wireless poll skipped: ${err?.message || err}`);
+    }
+
+    return { apCount: seenAps.size, clients };
+}
+
 async function run() {
     const startMs = Date.now();
     const community = cleanEnv(process.env.WLC_SNMP_COMMUNITY);
@@ -170,8 +247,9 @@ async function run() {
     if (ambIp) controllers.push({ name: "KEL-2MC-WLC-AMB", ip: ambIp });
     if (wlc9800Ip) controllers.push({ name: "WLC-AMB-9800", ip: wlc9800Ip });
 
-    if (controllers.length === 0) {
-        console.warn("[WLC-SYNC] No WLC IPs configured in .env.");
+    const merakiApiKey = cleanEnv(process.env.MERAKI_API_KEY);
+    if (controllers.length === 0 && !merakiApiKey) {
+        console.warn("[WLC-SYNC] No WLC IPs or MERAKI_API_KEY configured in .env.");
         process.exit(0);
     }
 
@@ -185,9 +263,12 @@ async function run() {
             process.exit(0);
         }
 
-        const results = await Promise.all(controllers.map(c => pollController(c, community)));
-        const allClients = results.flatMap(r => r.clients);
-        const totalAps = results.reduce((sum, r) => sum + r.apCount, 0);
+        const [ciscoResults, merakiResult] = await Promise.all([
+            Promise.all(controllers.map(c => pollController(c, community))),
+            pollMerakiWireless(merakiApiKey)
+        ]);
+        const allClients = [...ciscoResults.flatMap(r => r.clients), ...merakiResult.clients];
+        const totalAps = ciscoResults.reduce((sum, r) => sum + r.apCount, 0) + merakiResult.apCount;
 
         const now = new Date();
         const startOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
