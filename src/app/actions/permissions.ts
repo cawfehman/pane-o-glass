@@ -297,6 +297,9 @@ export async function getPermissionsForRole(role: string) {
         if ((roleUpper === 'ADMIN' || roleUpper === 'NETWORK') && !configured.has('meraki')) {
             allowedTools.add('meraki');
         }
+        if ((roleUpper === 'ADMIN' || roleUpper === 'NETWORK') && !configured.has('wireless')) {
+            allowedTools.add('wireless');
+        }
 
         return Array.from(allowedTools);
     } catch (error) {
@@ -418,6 +421,7 @@ export async function hasPermission(role: string, toolId: string, userId?: strin
         if (toolId === 'account-lockout' && roleUpper !== 'USER') return true;
         if (toolId === 'hibp-account' && (roleUpper === 'IAM' || roleUpper === 'USER')) return true;
         if (toolId === 'meraki' && (roleUpper === 'ADMIN' || roleUpper === 'NETWORK')) return true;
+        if (toolId === 'wireless' && (roleUpper === 'ADMIN' || roleUpper === 'NETWORK')) return true;
 
         return false;
     } catch (error) {

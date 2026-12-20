@@ -67,7 +67,7 @@ export default function SidebarClient({ role, permissions = [] }: { role: string
                     {(isAnalyst || permissions.length > 0) && (
                         <>
                             {/* Perimeter & Access Group */}
-                            {(hasPermission('firewall') || hasPermission('meraki') || hasPermission('crawler') || hasPermission('ise') || hasPermission('ise-tacacs') || hasPermission('account-lockout')) && (
+                            {(hasPermission('firewall') || hasPermission('meraki') || hasPermission('wireless') || hasPermission('ise') || hasPermission('ise-tacacs') || hasPermission('account-lockout')) && (
                                 <>
                                     <div className="nav-section mt-3">Perimeter & Access</div>
                                     <div className={isCollapsed ? "flex flex-col gap-1" : "ml-4 flex flex-col gap-1"}>
@@ -93,7 +93,7 @@ export default function SidebarClient({ role, permissions = [] }: { role: string
                                                 <span className="nav-text">Cisco Meraki Cloud</span>
                                             </Link>
                                         )}
-                                        {(hasPermission('crawler') || hasPermission('meraki')) && (
+                                        {hasPermission('wireless') && (
                                             <Link 
                                                 href="/queries/wireless" 
                                                 onClick={closeMobile}

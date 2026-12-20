@@ -9,9 +9,10 @@ export default async function NetworkToolsPage() {
     const role = (session?.user as any)?.role || "USER";
     const userId = session?.user?.id;
 
-    const [canFirewall, canMeraki, canCrawler] = await Promise.all([
+    const [canFirewall, canMeraki, canWireless, canCrawler] = await Promise.all([
         hasPermission(role, "firewall", userId),
         hasPermission(role, "meraki", userId),
+        hasPermission(role, "wireless", userId),
         hasPermission(role, "crawler", userId),
     ]);
 
@@ -86,7 +87,7 @@ export default async function NetworkToolsPage() {
                         </div>
                     )}
 
-                    {(canCrawler || canMeraki) && (
+                    {canWireless && (
                         <Link href="/queries/wireless" className="no-underline">
                             <div className="glass-card h-full cursor-pointer transition-colors duration-200 border border-transparent hover:border-cyan-400">
                                 <div className="flex justify-between items-start mb-4">

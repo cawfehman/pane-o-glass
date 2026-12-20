@@ -32,6 +32,14 @@ export default async function QueriesPage() {
             icon: <Cloud size={24} className="text-emerald-400" />
         },
         {
+            id: 'wireless',
+            category: 'Perimeter & Access',
+            title: "Enterprise Wireless Monitor",
+            href: "/queries/wireless",
+            description: "Unified wireless fleet monitor across Cisco 8540/9800 WLCs, CRMC Aruba controllers, and Meraki MR APs with client search, AP load, and live RSSI/SNR.",
+            icon: <Wifi size={24} className="text-cyan-400" />
+        },
+        {
             id: 'ise',
             category: 'Perimeter & Access',
             title: "Cisco ISE Center",

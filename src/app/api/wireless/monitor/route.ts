@@ -24,7 +24,7 @@ export async function GET(request: NextRequest) {
     try {
         const session = await auth();
         const role = (session?.user as any)?.role || "USER";
-        if (!session?.user || (!(await hasPermission(role, "crawler")) && !(await hasPermission(role, "meraki")))) {
+        if (!session?.user || !(await hasPermission(role, "wireless", session.user.id))) {
             return NextResponse.json({ error: "Forbidden" }, { status: 403 });
         }
 

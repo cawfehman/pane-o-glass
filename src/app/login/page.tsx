@@ -14,6 +14,7 @@ const ROUTE_PERMISSION_MAP: Array<{ prefix: string; toolId: string }> = [
     { prefix: "/queries/ise", toolId: "ise" },
     { prefix: "/queries/tacacs", toolId: "ise-tacacs" },
     { prefix: "/queries/meraki", toolId: "meraki" },
+    { prefix: "/queries/wireless", toolId: "wireless" },
     { prefix: "/queries/account-lockout", toolId: "account-lockout" },
     { prefix: "/queries/ironport", toolId: "ironport" },
     { prefix: "/queries/bec", toolId: "bec" },
