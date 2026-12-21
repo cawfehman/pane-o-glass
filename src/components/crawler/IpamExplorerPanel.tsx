@@ -89,6 +89,19 @@ export default function IpamExplorerPanel({
     const [limit, setLimit] = useState(25);
     const [subnetPage, setSubnetPage] = useState(1);
     const [subnetLimit, setSubnetLimit] = useState(25);
+    const [subnetSort, setSubnetSort] = useState<{ key: string; dir: "asc" | "desc" }>({ key: "seenWindowCount", dir: "desc" });
+    const [ipSort, setIpSort] = useState<{ key: string; dir: "asc" | "desc" }>({ key: "lastSeen", dir: "desc" });
+
+    const toggleSubnetSort = (key: string) => {
+        setSubnetSort(prev => prev.key === key ? { key, dir: prev.dir === "asc" ? "desc" : "asc" } : { key, dir: key === "cidr" || key === "vlan" || key === "description" || key === "gateway" || key === "site" ? "asc" : "desc" });
+        setSubnetPage(1);
+    };
+    const toggleIpSort = (key: string) => {
+        setIpSort(prev => prev.key === key ? { key, dir: prev.dir === "asc" ? "desc" : "asc" } : { key, dir: key === "ip" || key === "mac" || key === "switch" || key === "subnet" || key === "site" ? "asc" : "desc" });
+        setPage(1);
+    };
+    const sortArrow = (cur: { key: string; dir: "asc" | "desc" }, key: string) =>
+        cur.key === key ? (cur.dir === "asc" ? " ↑" : " ↓") : " ↕";
     const [copiedText, setCopiedText] = useState<string | null>(null);
 
     // 30-day IP Timeline Drawer + Cross-Platform Entity Enrichment Drawer
@@ -124,7 +137,12 @@ export default function IpamExplorerPanel({
         setLoading(true);
         setError(null);
         try {
-            const params = buildIpamParams({ page: String(page), limit: String(limit) });
+            const params = buildIpamParams({
+                page: String(page),
+                limit: String(limit),
+                sortBy: ipSort.key,
+                sortDir: ipSort.dir
+            });
             const res = await fetch(`/api/crawler/ipam?${params.toString()}`);
             const data = await res.json();
             if (data.needsSchemaPush) {
@@ -145,7 +163,7 @@ export default function IpamExplorerPanel({
         } finally {
             setLoading(false);
         }
-    }, [buildIpamParams, page, limit]);
+    }, [buildIpamParams, page, limit, ipSort]);
 
     useEffect(() => {
         fetchIpamData();
@@ -167,10 +185,31 @@ export default function IpamExplorerPanel({
     };
 
     const paginatedIps = ipRecords;
+    const sortedSubnets = useMemo(() => {
+        const ipNum = (cidr: string) => {
+            const p = (cidr || "").split("/")[0].split(".").map(Number);
+            return p.length === 4 && p.every(n => !isNaN(n)) ? ((p[0] * 16777216) + (p[1] * 65536) + (p[2] * 256) + p[3]) : 0;
+        };
+        const mul = subnetSort.dir === "asc" ? 1 : -1;
+        return [...subnets].sort((a, b) => {
+            let cmp = 0;
+            switch (subnetSort.key) {
+                case "cidr": cmp = ipNum(a.cidr) - ipNum(b.cidr); break;
+                case "vlan": cmp = String(a.vlanId || a.gatewayInterface || "").localeCompare(String(b.vlanId || b.gatewayInterface || ""), undefined, { numeric: true }); break;
+                case "description": cmp = String(a.description || "").localeCompare(String(b.description || "")); break;
+                case "gateway": cmp = String(a.gatewaySwitch || "").localeCompare(String(b.gatewaySwitch || ""), undefined, { numeric: true }); break;
+                case "site": cmp = String(a.site || "").localeCompare(String(b.site || "")); break;
+                case "seenWindowCount": cmp = (a.activeCount || 0) - (b.activeCount || 0); break;
+                case "utilPct": cmp = (a.utilPct || 0) - (b.utilPct || 0); break;
+                default: cmp = 0;
+            }
+            return cmp * mul;
+        });
+    }, [subnets, subnetSort]);
     const paginatedSubnets = useMemo(() => {
         const start = (subnetPage - 1) * subnetLimit;
-        return subnets.slice(start, start + subnetLimit);
-    }, [subnets, subnetPage, subnetLimit]);
+        return sortedSubnets.slice(start, start + subnetLimit);
+    }, [sortedSubnets, subnetPage, subnetLimit]);
 
     const handleCopy = (val: string) => {
         navigator.clipboard.writeText(val);
@@ -480,13 +519,13 @@ export default function IpamExplorerPanel({
                     <table className="w-full text-left border-collapse text-xs">
                         <thead className="sticky top-0 z-10 bg-slate-950 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800 shadow-sm">
                             <tr>
-                                <th className="py-2.5 px-4 bg-slate-950">Subnet (CIDR)</th>
-                                <th className="py-2.5 px-3 bg-slate-950">VLAN / SVI</th>
-                                <th className="py-2.5 px-3 bg-slate-950">Description</th>
-                                <th className="py-2.5 px-3 bg-slate-950">Gateway Switch</th>
-                                <th className="py-2.5 px-3 bg-slate-950">Site</th>
-                                <th className="py-2.5 px-3 text-right bg-slate-950">Active / Seen / Cap</th>
-                                <th className="py-2.5 px-4 w-40 bg-slate-950">Utilization</th>
+                                <th onClick={() => toggleSubnetSort("cidr")} className="py-2.5 px-4 bg-slate-950 cursor-pointer hover:text-white select-none">Subnet (CIDR)<span className="text-cyan-400">{sortArrow(subnetSort, "cidr")}</span></th>
+                                <th onClick={() => toggleSubnetSort("vlan")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">VLAN / SVI<span className="text-cyan-400">{sortArrow(subnetSort, "vlan")}</span></th>
+                                <th onClick={() => toggleSubnetSort("description")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">Description<span className="text-cyan-400">{sortArrow(subnetSort, "description")}</span></th>
+                                <th onClick={() => toggleSubnetSort("gateway")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">Gateway Switch<span className="text-cyan-400">{sortArrow(subnetSort, "gateway")}</span></th>
+                                <th onClick={() => toggleSubnetSort("site")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">Site<span className="text-cyan-400">{sortArrow(subnetSort, "site")}</span></th>
+                                <th onClick={() => toggleSubnetSort("seenWindowCount")} className="py-2.5 px-3 text-right bg-slate-950 cursor-pointer hover:text-white select-none">Active / Seen / Cap<span className="text-cyan-400">{sortArrow(subnetSort, "seenWindowCount")}</span></th>
+                                <th onClick={() => toggleSubnetSort("utilPct")} className="py-2.5 px-4 w-40 bg-slate-950 cursor-pointer hover:text-white select-none">Utilization<span className="text-cyan-400">{sortArrow(subnetSort, "utilPct")}</span></th>
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800/70 font-mono">
@@ -538,12 +577,12 @@ export default function IpamExplorerPanel({
                     <table className="w-full text-left border-collapse text-xs">
                         <thead className="sticky top-0 z-10 bg-slate-950 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800 shadow-sm">
                             <tr>
-                                <th className="py-2.5 px-4 bg-slate-950">IP Address</th>
-                                <th className="py-2.5 px-3 bg-slate-950">MAC Address</th>
-                                <th className="py-2.5 px-3 bg-slate-950">Switch &amp; Port / SVI</th>
-                                <th className="py-2.5 px-3 bg-slate-950">Subnet / VLAN</th>
-                                <th className="py-2.5 px-3 bg-slate-950">Site / Closet</th>
-                                <th className="py-2.5 px-3 bg-slate-950">Last Seen</th>
+                                <th onClick={() => toggleIpSort("ip")} className="py-2.5 px-4 bg-slate-950 cursor-pointer hover:text-white select-none">IP Address<span className="text-cyan-400">{sortArrow(ipSort, "ip")}</span></th>
+                                <th onClick={() => toggleIpSort("mac")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">MAC Address<span className="text-cyan-400">{sortArrow(ipSort, "mac")}</span></th>
+                                <th onClick={() => toggleIpSort("switch")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">Switch &amp; Port / SVI<span className="text-cyan-400">{sortArrow(ipSort, "switch")}</span></th>
+                                <th onClick={() => toggleIpSort("subnet")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">Subnet / VLAN<span className="text-cyan-400">{sortArrow(ipSort, "subnet")}</span></th>
+                                <th onClick={() => toggleIpSort("site")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">Site / Closet<span className="text-cyan-400">{sortArrow(ipSort, "site")}</span></th>
+                                <th onClick={() => toggleIpSort("lastSeen")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">Last Seen<span className="text-cyan-400">{sortArrow(ipSort, "lastSeen")}</span></th>
                                 <th className="py-2.5 px-4 text-right bg-slate-950">Actions</th>
                             </tr>
                         </thead>

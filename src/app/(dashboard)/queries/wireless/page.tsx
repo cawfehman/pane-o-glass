@@ -120,6 +120,19 @@ export default function WirelessMonitorPage() {
     const [limit, setLimit] = useState(25);
     const [apPage, setApPage] = useState(1);
     const [apLimit, setApLimit] = useState(25);
+    const [apSort, setApSort] = useState<{ key: string; dir: "asc" | "desc" }>({ key: "activeClients", dir: "desc" });
+    const [clientSort, setClientSort] = useState<{ key: string; dir: "asc" | "desc" }>({ key: "lastSeen", dir: "desc" });
+
+    const toggleApSort = (key: string) => {
+        setApSort(prev => prev.key === key ? { key, dir: prev.dir === "asc" ? "desc" : "asc" } : { key, dir: key === "apName" || key === "upstream" || key === "site" || key === "controller" ? "asc" : "desc" });
+        setApPage(1);
+    };
+    const toggleClientSort = (key: string) => {
+        setClientSort(prev => prev.key === key ? { key, dir: prev.dir === "asc" ? "desc" : "asc" } : { key, dir: key === "ip" || key === "ap" || key === "ssid" || key === "site" || key === "controller" ? "asc" : "desc" });
+        setPage(1);
+    };
+    const sortArrow = (cur: { key: string; dir: "asc" | "desc" }, key: string) =>
+        cur.key === key ? (cur.dir === "asc" ? " ↑" : " ↓") : " ↕";
 
     // Live SNMP Signal Probe + 30-Day History Modal
     const [liveProbeMac, setLiveProbeMac] = useState<string | null>(null);
@@ -168,7 +181,12 @@ export default function WirelessMonitorPage() {
         setLoading(true);
         setError(null);
         try {
-            const params = buildFilterParams({ page: String(page), limit: String(limit) });
+            const params = buildFilterParams({
+                page: String(page),
+                limit: String(limit),
+                sortBy: clientSort.key,
+                sortDir: clientSort.dir
+            });
             const res = await fetch(`/api/wireless/monitor?${params.toString()}`);
             const json = await res.json();
             if (!res.ok) throw new Error(json.error || "Failed to load wireless telemetry");
@@ -178,7 +196,7 @@ export default function WirelessMonitorPage() {
         } finally {
             setLoading(false);
         }
-    }, [buildFilterParams, page, limit]);
+    }, [buildFilterParams, page, limit, clientSort]);
 
     useEffect(() => {
         fetchTelemetry();
@@ -206,10 +224,27 @@ export default function WirelessMonitorPage() {
     const totalClients: number = data?.totalClients ?? clients.length;
     const paginatedClients = clients;
 
-    const activeApList = useMemo(
-        () => (activeTab === "dark" ? (data?.goneDarkAps || []) : (data?.busiestAps || [])),
-        [activeTab, data?.goneDarkAps, data?.busiestAps]
-    );
+    const activeApList = useMemo(() => {
+        const list = [...(activeTab === "dark" ? (data?.goneDarkAps || []) : (data?.busiestAps || []))];
+        const mul = apSort.dir === "asc" ? 1 : -1;
+        list.sort((a: any, b: any) => {
+            let cmp = 0;
+            switch (apSort.key) {
+                case "apName": cmp = String(a.apName || "").localeCompare(String(b.apName || ""), undefined, { numeric: true }); break;
+                case "upstream": cmp = String(a.upstreamSwitch?.switchHostname || "zzz").localeCompare(String(b.upstreamSwitch?.switchHostname || "zzz"), undefined, { numeric: true }); break;
+                case "site": cmp = `${a.site}/${a.idf}`.localeCompare(`${b.site}/${b.idf}`); break;
+                case "controller": cmp = String(a.controller || "").localeCompare(String(b.controller || "")); break;
+                case "ssids": cmp = (a.ssids || []).join(",").localeCompare((b.ssids || []).join(",")); break;
+                case "avgRssi": cmp = (a.avgRssi ?? -999) - (b.avgRssi ?? -999); break;
+                case "activeClients": cmp = (a.activeClients || 0) - (b.activeClients || 0); break;
+                case "recent7dClients": cmp = (a.recent7dClients || 0) - (b.recent7dClients || 0); break;
+                case "lastSeen": cmp = new Date(a.lastSeen).getTime() - new Date(b.lastSeen).getTime(); break;
+                default: cmp = 0;
+            }
+            return cmp * mul;
+        });
+        return list;
+    }, [activeTab, data?.goneDarkAps, data?.busiestAps, apSort]);
     const paginatedAps = useMemo(() => {
         const start = (apPage - 1) * apLimit;
         return activeApList.slice(start, start + apLimit);
@@ -689,15 +724,15 @@ export default function WirelessMonitorPage() {
                             <table className="w-full text-left border-collapse text-xs">
                                 <thead className="sticky top-0 z-10 bg-slate-950 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800 shadow-sm">
                                     <tr>
-                                        <th className="py-2.5 px-4 bg-slate-950">Access Point</th>
-                                        <th className="py-2.5 px-3 bg-slate-950">Upstream Switch / Port</th>
-                                        <th className="py-2.5 px-3 bg-slate-950">Site / Floor</th>
-                                        <th className="py-2.5 px-3 bg-slate-950">Controller</th>
-                                        <th className="py-2.5 px-3 bg-slate-950">SSIDs Observed</th>
-                                        <th className="py-2.5 px-3 text-right bg-slate-950">Avg RF</th>
-                                        <th className="py-2.5 px-3 text-right bg-slate-950">Active Clients</th>
-                                        <th className="py-2.5 px-3 text-right bg-slate-950">7d Unique</th>
-                                        <th className="py-2.5 px-4 text-right bg-slate-950">Last Seen</th>
+                                        <th onClick={() => toggleApSort("apName")} className="py-2.5 px-4 bg-slate-950 cursor-pointer hover:text-white select-none">Access Point<span className="text-sky-400">{sortArrow(apSort, "apName")}</span></th>
+                                        <th onClick={() => toggleApSort("upstream")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">Upstream Switch / Port<span className="text-sky-400">{sortArrow(apSort, "upstream")}</span></th>
+                                        <th onClick={() => toggleApSort("site")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">Site / Floor<span className="text-sky-400">{sortArrow(apSort, "site")}</span></th>
+                                        <th onClick={() => toggleApSort("controller")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">Controller<span className="text-sky-400">{sortArrow(apSort, "controller")}</span></th>
+                                        <th onClick={() => toggleApSort("ssids")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">SSIDs Observed<span className="text-sky-400">{sortArrow(apSort, "ssids")}</span></th>
+                                        <th onClick={() => toggleApSort("avgRssi")} className="py-2.5 px-3 text-right bg-slate-950 cursor-pointer hover:text-white select-none">Avg RF<span className="text-sky-400">{sortArrow(apSort, "avgRssi")}</span></th>
+                                        <th onClick={() => toggleApSort("activeClients")} className="py-2.5 px-3 text-right bg-slate-950 cursor-pointer hover:text-white select-none">Active Clients<span className="text-sky-400">{sortArrow(apSort, "activeClients")}</span></th>
+                                        <th onClick={() => toggleApSort("recent7dClients")} className="py-2.5 px-3 text-right bg-slate-950 cursor-pointer hover:text-white select-none">7d Unique<span className="text-sky-400">{sortArrow(apSort, "recent7dClients")}</span></th>
+                                        <th onClick={() => toggleApSort("lastSeen")} className="py-2.5 px-4 text-right bg-slate-950 cursor-pointer hover:text-white select-none">Last Seen<span className="text-sky-400">{sortArrow(apSort, "lastSeen")}</span></th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/70 font-mono">
@@ -815,13 +850,13 @@ export default function WirelessMonitorPage() {
                             <table className="w-full text-left border-collapse text-xs">
                                 <thead className="sticky top-0 z-10 bg-slate-950 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800 shadow-sm">
                                     <tr>
-                                        <th className="py-2.5 px-4 bg-slate-950">Client IP / MAC</th>
-                                        <th className="py-2.5 px-3 bg-slate-950">Access Point</th>
-                                        <th className="py-2.5 px-3 bg-slate-950">SSID / VLAN</th>
-                                        <th className="py-2.5 px-3 bg-slate-950">Site / Floor</th>
-                                        <th className="py-2.5 px-3 bg-slate-950">Controller</th>
-                                        <th className="py-2.5 px-3 bg-slate-950">Last Seen</th>
-                                        <th className="py-2.5 px-4 text-right bg-slate-950">Live Signal</th>
+                                        <th onClick={() => toggleClientSort("ip")} className="py-2.5 px-4 bg-slate-950 cursor-pointer hover:text-white select-none">Client IP / MAC<span className="text-sky-400">{sortArrow(clientSort, "ip")}</span></th>
+                                        <th onClick={() => toggleClientSort("ap")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">Access Point<span className="text-sky-400">{sortArrow(clientSort, "ap")}</span></th>
+                                        <th onClick={() => toggleClientSort("ssid")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">SSID / VLAN<span className="text-sky-400">{sortArrow(clientSort, "ssid")}</span></th>
+                                        <th onClick={() => toggleClientSort("site")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">Site / Floor<span className="text-sky-400">{sortArrow(clientSort, "site")}</span></th>
+                                        <th onClick={() => toggleClientSort("controller")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">Controller<span className="text-sky-400">{sortArrow(clientSort, "controller")}</span></th>
+                                        <th onClick={() => toggleClientSort("lastSeen")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">Last Seen<span className="text-sky-400">{sortArrow(clientSort, "lastSeen")}</span></th>
+                                        <th onClick={() => toggleClientSort("rssi")} className="py-2.5 px-4 text-right bg-slate-950 cursor-pointer hover:text-white select-none">Live Signal<span className="text-sky-400">{sortArrow(clientSort, "rssi")}</span></th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/70 font-mono">

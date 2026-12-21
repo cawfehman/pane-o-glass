@@ -33,6 +33,8 @@ export async function GET(request: NextRequest) {
         const isExport = searchParams.get("export") === "1";
         const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1);
         const limit = Math.min(500, Math.max(10, parseInt(searchParams.get("limit") || "25", 10) || 25));
+        const sortBy = (searchParams.get("sortBy") || "").trim();
+        const sortDir = (searchParams.get("sortDir") || "desc").toLowerCase() === "asc" ? 1 : -1;
 
         // Ensure 30-day backfill has run once transparently
         try {
@@ -402,6 +404,26 @@ export async function GET(request: NextRequest) {
             } else {
                 ipRecords = ipRecords.filter(r => r.recordType === recordTypeParam);
             }
+        }
+
+        if (sortBy) {
+            const ipNum = (ip: string) => {
+                const p = (ip || "").split("/")[0].split(".").map(Number);
+                return p.length === 4 && p.every(n => !isNaN(n)) ? ((p[0] * 16777216) + (p[1] * 65536) + (p[2] * 256) + p[3]) : 0;
+            };
+            ipRecords.sort((a, b) => {
+                let cmp = 0;
+                switch (sortBy) {
+                    case "ip": cmp = ipNum(a.ipAddress) - ipNum(b.ipAddress); break;
+                    case "mac": cmp = (a.macAddress || "").localeCompare(b.macAddress || ""); break;
+                    case "switch": cmp = `${a.accessSwitch || ""}:${a.accessPort || ""}`.localeCompare(`${b.accessSwitch || ""}:${b.accessPort || ""}`, undefined, { numeric: true }); break;
+                    case "subnet": cmp = ipNum(a.subnetCidr || "") - ipNum(b.subnetCidr || ""); break;
+                    case "site": cmp = `${a.site}/${a.idf}`.localeCompare(`${b.site}/${b.idf}`); break;
+                    case "lastSeen": cmp = new Date(a.lastSeen).getTime() - new Date(b.lastSeen).getTime(); break;
+                    default: cmp = 0;
+                }
+                return cmp * sortDir;
+            });
         }
 
         const totalIpRecords = ipRecords.length;
