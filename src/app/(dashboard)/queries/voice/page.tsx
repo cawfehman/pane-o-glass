@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import {
     PhoneCall,
     Voicemail,
@@ -54,7 +55,7 @@ export default function CiscoVoiceTriagePage() {
     const [submittedQuery, setSubmittedQuery] = useState("");
     const [gatewayFilter, setGatewayFilter] = useState("");
     const [failuresOnly, setFailuresOnly] = useState(false);
-    const [issueFilter, setIssueFilter] = useState<"all" | "abnormal" | "oneway" | "noaudio" | "short">("all");
+    const [issueFilter, setIssueFilter] = useState<"all" | "abnormal" | "oneway" | "noaudio" | "short" | "failures" | "config">("all");
 
     const [data, setData] = useState<any>(null);
     const [loading, setLoading] = useState(false);
@@ -71,7 +72,7 @@ export default function CiscoVoiceTriagePage() {
                 tab,
                 window: windowKey,
                 failuresOnly: failuresOnly ? "1" : "0",
-                issue: tab === "cdr" ? issueFilter : "all"
+                issue: issueFilter
             });
             const qVal = qOverride !== undefined ? qOverride : submittedQuery;
             if (qVal.trim()) params.set("q", qVal.trim());
@@ -196,7 +197,7 @@ export default function CiscoVoiceTriagePage() {
                     <div className="flex items-center gap-2">
                         <button
                             type="button"
-                            onClick={() => { setTab("cdr"); setSearchInput(""); setSubmittedQuery(""); setFailuresOnly(false); }}
+                            onClick={() => { setTab("cdr"); setSearchInput(""); setSubmittedQuery(""); setFailuresOnly(false); setIssueFilter("all"); }}
                             className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
                                 tab === "cdr"
                                     ? "bg-emerald-600 text-white"
@@ -208,7 +209,7 @@ export default function CiscoVoiceTriagePage() {
                         </button>
                         <button
                             type="button"
-                            onClick={() => { setTab("unity"); setSearchInput(""); setSubmittedQuery(""); setFailuresOnly(true); }}
+                            onClick={() => { setTab("unity"); setSearchInput(""); setSubmittedQuery(""); setFailuresOnly(false); setIssueFilter("all"); }}
                             className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
                                 tab === "unity"
                                     ? "bg-sky-600 text-white"
@@ -323,6 +324,84 @@ export default function CiscoVoiceTriagePage() {
                             <div className="text-lg font-bold font-mono text-sky-300">{data.summary.shortDropCount}</div>
                             <div className="text-[10px] text-slate-500">Connected then dropped</div>
                         </button>
+                    </div>
+                )}
+
+                {tab === "cdr" && Array.isArray(data?.summary?.byGateway) && data.summary.byGateway.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                        <span className="text-slate-500 font-sans text-[10px] uppercase font-bold">Gateways:</span>
+                        {data.summary.byGateway.map((g: any) => (
+                            <button
+                                key={g.gateway}
+                                type="button"
+                                onClick={() => setGatewayFilter(curr => curr === g.gateway ? "" : g.gateway)}
+                                className={`px-2 py-0.5 rounded-lg border transition cursor-pointer ${
+                                    gatewayFilter === g.gateway
+                                        ? "bg-cyan-500/20 text-cyan-200 border-cyan-500/50 font-bold"
+                                        : "bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600"
+                                }`}
+                            >
+                                {g.gateway}: <span className="text-white font-bold">{g.calls}</span>
+                                {g.abnormal > 0 && <span className="text-rose-400 ml-1">({g.abnormal} abn)</span>}
+                            </button>
+                        ))}
+                    </div>
+                )}
+
+                {/* Unity Diagnostic KPI Strip & Top Failing Users */}
+                {tab === "unity" && data?.unitySummary && (
+                    <div className="space-y-2.5 pt-2 border-t border-slate-800/80">
+                        <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
+                            <button
+                                type="button"
+                                onClick={() => { setFailuresOnly(false); setIssueFilter("all"); }}
+                                className={`text-left p-2.5 rounded-xl border transition cursor-pointer ${issueFilter === "all" && !failuresOnly ? "bg-slate-800/80 border-sky-500/60" : "bg-slate-950/70 border-slate-800 hover:border-slate-700"}`}
+                            >
+                                <div className="text-[10px] uppercase text-slate-400 font-semibold">Audit Events ({windowKey.toUpperCase()})</div>
+                                <div className="text-lg font-bold font-mono text-white">{(data.totalEvents ?? 0).toLocaleString()}</div>
+                                <div className="text-[10px] text-slate-500">Latest {data.unitySummary.sampledEvents} inspected</div>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setIssueFilter(f => f === "failures" ? "all" : "failures")}
+                                className={`text-left p-2.5 rounded-xl border transition cursor-pointer ${issueFilter === "failures" ? "bg-rose-950/50 border-rose-500/60" : "bg-slate-950/70 border-slate-800 hover:border-rose-500/40"}`}
+                            >
+                                <div className="text-[10px] uppercase text-rose-300 font-semibold">Auth / VMREST Failures</div>
+                                <div className="text-lg font-bold font-mono text-rose-300">{data.unitySummary.failureCount}</div>
+                                <div className="text-[10px] text-slate-500">Click to filter failures</div>
+                            </button>
+                            <div className="p-2.5 rounded-xl border bg-slate-950/70 border-slate-800">
+                                <div className="text-[10px] uppercase text-amber-300 font-semibold">Unique Failing Users</div>
+                                <div className="text-lg font-bold font-mono text-amber-300">{data.unitySummary.uniqueFailingUsers}</div>
+                                <div className="text-[10px] text-slate-500">Distinct UserIDs failing</div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setIssueFilter(f => f === "config" ? "all" : "config")}
+                                className={`text-left p-2.5 rounded-xl border transition cursor-pointer ${issueFilter === "config" ? "bg-indigo-950/50 border-indigo-500/60" : "bg-slate-950/70 border-slate-800 hover:border-indigo-500/40"}`}
+                            >
+                                <div className="text-[10px] uppercase text-indigo-300 font-semibold">Admin / Config Changes</div>
+                                <div className="text-lg font-bold font-mono text-indigo-300">{data.unitySummary.configChangeCount}</div>
+                                <div className="text-[10px] text-slate-500">Updates, creates &amp; deletes</div>
+                            </button>
+                        </div>
+
+                        {Array.isArray(data.unitySummary.topFailingUsers) && data.unitySummary.topFailingUsers.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                                <span className="text-slate-500 font-sans text-[10px] uppercase font-bold">Top Failing Users:</span>
+                                {data.unitySummary.topFailingUsers.map((u: any) => (
+                                    <button
+                                        key={u.userId}
+                                        type="button"
+                                        onClick={() => { setSearchInput(u.userId); setSubmittedQuery(u.userId); fetchVoice(u.userId); }}
+                                        className="px-2 py-0.5 rounded-lg bg-rose-950/40 hover:bg-rose-900/50 text-rose-200 border border-rose-800/50 cursor-pointer transition"
+                                        title={`Filter Unity events for ${u.userId}`}
+                                    >
+                                        {u.userId} <span className="text-rose-400 font-bold">({u.count})</span>
+                                    </button>
+                                ))}
+                            </div>
+                        )}
                     </div>
                 )}
             </div>
@@ -492,7 +571,20 @@ export default function CiscoVoiceTriagePage() {
                                 {paginatedRows.map((ev: any) => (
                                     <tr key={ev.id} className="hover:bg-slate-800/40 transition-colors">
                                         <td className="py-2.5 px-4 text-slate-300 whitespace-nowrap">{formatTime(ev.timestamp)}</td>
-                                        <td className="py-2.5 px-3 text-white font-bold">{ev.userId}</td>
+                                        <td className="py-2.5 px-3 text-white font-bold">
+                                            <div className="flex items-center gap-1.5">
+                                                <span>{ev.userId}</span>
+                                                {ev.isFailure && ev.userId !== "—" && (
+                                                    <Link
+                                                        href={`/queries/account-lockout?user=${encodeURIComponent(ev.userId)}`}
+                                                        className="text-[9px] font-sans px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/35 hover:bg-amber-500/25"
+                                                        title="Check AD Account Lockout Investigator for this user"
+                                                    >
+                                                        Lockout?
+                                                    </Link>
+                                                )}
+                                            </div>
+                                        </td>
                                         <td className="py-2.5 px-3 text-sky-300">{ev.eventType}</td>
                                         <td className="py-2.5 px-3 text-slate-300">{ev.resource}</td>
                                         <td className="py-2.5 px-3">
@@ -504,8 +596,15 @@ export default function CiscoVoiceTriagePage() {
                                                 {ev.status}
                                             </span>
                                         </td>
-                                        <td className="py-2.5 px-4 text-[10px] text-slate-400 max-w-[360px] truncate" title={ev.rawMessage}>
-                                            {ev.rawMessage}
+                                        <td className="py-2.5 px-4 text-[10px] text-slate-300 max-w-[380px]" title={ev.rawMessage}>
+                                            {ev.auditDetails ? (
+                                                <div className="truncate">{ev.auditDetails}</div>
+                                            ) : (
+                                                <div className="truncate text-slate-400">{ev.rawMessage}</div>
+                                            )}
+                                            {ev.auditCategory && (
+                                                <div className="text-[9px] text-slate-500">{ev.auditCategory}</div>
+                                            )}
                                         </td>
                                     </tr>
                                 ))}

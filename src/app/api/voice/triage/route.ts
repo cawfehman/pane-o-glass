@@ -86,7 +86,7 @@ export async function GET(request: NextRequest) {
         const q = (searchParams.get("q") || "").trim();
         const gateway = (searchParams.get("gateway") || "").trim();
         const failuresOnly = searchParams.get("failuresOnly") === "1";
-        const issueFilter = (searchParams.get("issue") || "all").toLowerCase(); // all | abnormal | oneway | noaudio | short
+        const issueFilter = (searchParams.get("issue") || "all").toLowerCase(); // CDR: all|abnormal|oneway|noaudio|short ; Unity: all|failures|config
         const isExport = searchParams.get("export") === "1";
 
         const cfg = getOgGraylogConfig();
@@ -107,8 +107,10 @@ export async function GET(request: NextRequest) {
                 const escaped = q.replace(/"/g, '\\"');
                 parts.push(`"${escaped}"`);
             }
-            if (failuresOnly) {
+            if (failuresOnly || issueFilter === "failures") {
                 parts.push(`"EventStatus=Failure"`);
+            } else if (issueFilter === "config") {
+                parts.push(`("ConfigurationUpdate" OR "Admin" OR "Delete" OR "Create")`);
             }
             const query = parts.length > 0 ? parts.join(" AND ") : "*";
 
@@ -116,7 +118,7 @@ export async function GET(request: NextRequest) {
                 query,
                 range: String(rangeSeconds),
                 filter: `streams:${OG_UNITY_STREAM_ID}`,
-                limit: "500",
+                limit: "1000",
                 sort: "timestamp:desc"
             });
 
@@ -131,6 +133,11 @@ export async function GET(request: NextRequest) {
             });
 
             const msgs = Array.isArray(res.data?.messages) ? res.data.messages.map((m: any) => m.message || {}) : [];
+            const failUserCounts = new Map<string, number>();
+            let failureCount = 0;
+            let configChangeCount = 0;
+            const resourceCounts = new Map<string, number>();
+
             const rows = msgs.map((m: any, idx: number) => {
                 const raw = String(m.message || "");
                 const grab = (k: string) => {
@@ -138,19 +145,51 @@ export async function GET(request: NextRequest) {
                     return match ? match[1].trim() : null;
                 };
                 const eventStatus = grab("EventStatus") || "Unknown";
+                const isFailure = eventStatus.toLowerCase() === "failure";
+                const userIdVal = grab("UserID") || "—";
+                const eventTypeVal = grab("EventType") || "AdministrativeEvent";
+                const resourceVal = grab("ResourceAccessed") || "—";
+                const auditCategory = grab("AuditCategory") || null;
+                const auditDetails = grab("AuditDetails") || null;
+
+                if (isFailure) {
+                    failureCount++;
+                    if (userIdVal !== "—") {
+                        failUserCounts.set(userIdVal, (failUserCounts.get(userIdVal) || 0) + 1);
+                    }
+                }
+                if (/config|update|create|delete|modify/i.test(eventTypeVal)) {
+                    configChangeCount++;
+                }
+                if (resourceVal !== "—") {
+                    resourceCounts.set(resourceVal, (resourceCounts.get(resourceVal) || 0) + 1);
+                }
+
                 return {
                     id: `${m.timestamp || idx}-${idx}`,
                     timestamp: String(m.timestamp || ""),
-                    userId: grab("UserID") || "—",
-                    eventType: grab("EventType") || "AdministrativeEvent",
-                    resource: grab("ResourceAccessed") || "—",
+                    userId: userIdVal,
+                    eventType: eventTypeVal,
+                    resource: resourceVal,
                     status: eventStatus,
-                    isFailure: eventStatus.toLowerCase() === "failure",
+                    isFailure,
                     clientAddress: grab("ClientAddress") || "—",
                     severity: grab("Severity") || String(m.level ?? ""),
-                    rawMessage: raw.replace(/\s+/g, " ").slice(0, 320)
+                    auditCategory,
+                    auditDetails,
+                    rawMessage: raw.replace(/\s+/g, " ").slice(0, 380)
                 };
             });
+
+            const topFailingUsers = Array.from(failUserCounts.entries())
+                .map(([userId, count]) => ({ userId, count }))
+                .sort((a, b) => b.count - a.count)
+                .slice(0, 8);
+
+            const topResources = Array.from(resourceCounts.entries())
+                .map(([resource, count]) => ({ resource, count }))
+                .sort((a, b) => b.count - a.count)
+                .slice(0, 5);
 
             logAudit(
                 isExport ? "VOICE_EXPORT" : "VOICE_CDR_QUERY",
@@ -163,6 +202,14 @@ export async function GET(request: NextRequest) {
                 tab: "unity",
                 window: windowKey,
                 totalEvents: Number(res.data?.total_results ?? rows.length),
+                unitySummary: {
+                    sampledEvents: rows.length,
+                    failureCount,
+                    uniqueFailingUsers: failUserCounts.size,
+                    configChangeCount,
+                    topFailingUsers,
+                    topResources
+                },
                 rows
             });
         }
@@ -362,6 +409,14 @@ export async function GET(request: NextRequest) {
             };
         }).sort((a, b) => b.timestamp.localeCompare(a.timestamp));
 
+        const gwBreakdownMap = new Map<string, { gateway: string; calls: number; abnormal: number }>();
+        for (const c of allCalls) {
+            const cur = gwBreakdownMap.get(c.gateway) || { gateway: c.gateway, calls: 0, abnormal: 0 };
+            cur.calls += 1;
+            if (c.isAbnormal) cur.abnormal += 1;
+            gwBreakdownMap.set(c.gateway, cur);
+        }
+
         const summary = {
             totalCalls: allCalls.length,
             abnormalCount: allCalls.filter(c => c.isAbnormal).length,
@@ -372,7 +427,8 @@ export async function GET(request: NextRequest) {
                 const withDur = allCalls.filter(c => typeof c.durationSec === "number" && c.durationSec > 0);
                 if (!withDur.length) return 0;
                 return Math.round(withDur.reduce((s, c) => s + c.durationSec, 0) / withDur.length);
-            })()
+            })(),
+            byGateway: Array.from(gwBreakdownMap.values()).sort((a, b) => b.calls - a.calls)
         };
 
         let rows = allCalls;
