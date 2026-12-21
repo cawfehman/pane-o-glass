@@ -168,12 +168,13 @@ export async function GET(request: NextRequest) {
         }
 
         // Default: CUBE / VGW Call History (CDR)
+        // Note: Avoid leading wildcards (*digits*) because Graylog disables allow_leading_wildcard_searches by default.
         const parts: string[] = [];
         if (q) {
             const digitsOnly = q.replace(/[^\d]/g, "");
             const escaped = q.replace(/"/g, '\\"');
             if (digitsOnly.length >= 4 && digitsOnly.length <= 15 && digitsOnly === q.replace(/[\s\-().+]/g, "")) {
-                parts.push(`(calling_number:*${digitsOnly}* OR called_number:*${digitsOnly}* OR "${digitsOnly}")`);
+                parts.push(`("${digitsOnly}" OR calling_number:${digitsOnly}* OR called_number:${digitsOnly}*)`);
             } else {
                 parts.push(`("${escaped}" OR feature_correlation_id:"${escaped}")`);
             }
@@ -181,13 +182,26 @@ export async function GET(request: NextRequest) {
         if (gateway) {
             parts.push(`source:"${gateway.replace(/"/g, '\\"')}"`);
         }
+
+        // Push diagnostic filters directly into Graylog so they search the entire window (not just the latest 200 calls)
+        if (failuresOnly || issueFilter === "abnormal") {
+            parts.push(`"VOIP_CALL_HISTORY" AND NOT "DisconnectCause 10" AND NOT "DisconnectCause 1F"`);
+        } else if (issueFilter === "noaudio") {
+            parts.push(`"VOIP_CALL_HISTORY" AND "TransmitPackets 0" AND "ReceivePackets 0"`);
+        } else if (issueFilter === "oneway") {
+            parts.push(`"VOIP_CALL_HISTORY" AND (("TransmitPackets 0" AND NOT "ReceivePackets 0") OR ("ReceivePackets 0" AND NOT "TransmitPackets 0"))`);
+        } else if (!q) {
+            // Unfiltered browse: focus on VOIP_CALL_HISTORY so 2,000 legs yields ~1,000 correlated calls
+            parts.push(`"VOIP_CALL_HISTORY"`);
+        }
+
         const query = parts.length > 0 ? parts.join(" AND ") : "*";
 
         const params = new URLSearchParams({
             query,
             range: String(rangeSeconds),
             filter: `streams:${OG_VOICE_STREAM_ID}`,
-            limit: "800",
+            limit: q ? "1000" : "2000",
             sort: "timestamp:desc"
         });
 
