@@ -441,8 +441,16 @@ class NetworkCrawler:
             # 2. CDP Neighbors (Always run for physical adjacency & spidering)
             out_cdp = client.send_command("show cdp neighbors detail")
 
-            # 3. Optional LLDP Fallback (Only if enabled or CDP yields 0 / disabled)
-            should_check_lldp = self.enable_lldp or (
+            # 3. Optional LLDP (Always run on CRMC switches to discover Aruba APs / non-Cisco devices,
+            #    or when enable_lldp is True, or as fallback when CDP yields 0 / disabled)
+            ver_lower = (out_version or "").lower()
+            is_crmc_switch = (
+                target_ip.startswith(("10.7.", "10.50.", "10.90."))
+                or "crmc" in ver_lower
+                or "crm-" in ver_lower
+                or "cape" in ver_lower
+            )
+            should_check_lldp = self.enable_lldp or is_crmc_switch or (
                 self.lldp_fallback_on_cdp_fail and (
                     not out_cdp or "%" in out_cdp or "CDP is not enabled" in out_cdp or "Device ID:" not in out_cdp
                 )
@@ -541,6 +549,19 @@ class NetworkCrawler:
             excluded_platform_patterns=self.excluded_platform_patterns,
             excluded_role_patterns=self.excluded_role_patterns,
         ) if out_lldp else []
+
+        # Merge LLDP-only neighbors (e.g. Aruba APs, non-Cisco switches) into cdp_neighbors
+        # so they persist into PostgreSQL CrawlDevice.cdpNeighbors without duplicates
+        if lldp_neighbors:
+            existing_cdp_keys = {
+                ((n.local_interface or "").lower(), (n.destination_host or "").split(".")[0].lower())
+                for n in cdp_neighbors
+            }
+            for ln in lldp_neighbors:
+                lk = ((ln.local_interface or "").lower(), (ln.destination_host or "").split(".")[0].lower())
+                if lk not in existing_cdp_keys:
+                    cdp_neighbors.append(ln)
+                    existing_cdp_keys.add(lk)
 
         eigrp_neighbors = parse_eigrp_neighbors(out_eigrp) if out_eigrp else []
         arp_table = parse_arp_table(out_arp) if out_arp else []

@@ -1,4 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
+import fs from "fs";
+import path from "path";
 
 export interface ApUpstreamSwitch {
     apName: string;
@@ -115,6 +117,72 @@ export async function getApUpstreamSwitchMap(prisma: PrismaClient): Promise<Map<
                     });
                 }
             }
+        }
+
+        // Pass 2: MAC-to-switchport fallback for non-CDP APs (Aruba / Meraki)
+        // Reads AP wired Ethernet MAC + Mgmt IP catalog written by sync-wlc-clients.js
+        // and resolves each AP against wired ARP/MAC sightings in CrawlerIpSighting
+        try {
+            const apDirPath = path.join(process.cwd(), "data", "ap-mac-directory.json");
+            if (fs.existsSync(apDirPath)) {
+                const rawDir = JSON.parse(fs.readFileSync(apDirPath, "utf8")) as Record<
+                    string,
+                    { apName: string; apMac?: string | null; apIp?: string | null; vendor?: string }
+                >;
+                const unresolved = Object.entries(rawDir).filter(([key]) => !map.has(key));
+                if (unresolved.length > 0) {
+                    const macs = unresolved.map(([, v]) => v.apMac).filter((m): m is string => Boolean(m));
+                    const ips = unresolved.map(([, v]) => v.apIp).filter((ip): ip is string => Boolean(ip));
+                    const wiredMatches = await prisma.crawlerIpSighting.findMany({
+                        where: {
+                            recordType: "ARP",
+                            OR: [
+                                ...(macs.length > 0 ? [{ macAddress: { in: macs } }] : []),
+                                ...(ips.length > 0 ? [{ ipAddress: { in: ips } }] : [])
+                            ]
+                        },
+                        orderBy: { seenAt: "desc" },
+                        select: {
+                            macAddress: true,
+                            ipAddress: true,
+                            accessSwitch: true,
+                            accessPort: true,
+                            site: true,
+                            idf: true
+                        }
+                    });
+
+                    const byMac = new Map<string, (typeof wiredMatches)[0]>();
+                    const byIp = new Map<string, (typeof wiredMatches)[0]>();
+                    for (const row of wiredMatches) {
+                        if (row.macAddress && !byMac.has(row.macAddress.toLowerCase())) {
+                            byMac.set(row.macAddress.toLowerCase(), row);
+                        }
+                        if (row.ipAddress && !byIp.has(row.ipAddress)) {
+                            byIp.set(row.ipAddress, row);
+                        }
+                    }
+
+                    for (const [key, entry] of unresolved) {
+                        const hit =
+                            (entry.apMac ? byMac.get(entry.apMac.toLowerCase()) : undefined) ||
+                            (entry.apIp ? byIp.get(entry.apIp) : undefined);
+                        if (hit && hit.accessSwitch && hit.accessPort) {
+                            map.set(key, {
+                                apName: entry.apName,
+                                switchHostname: hit.accessSwitch,
+                                switchIp: hit.ipAddress,
+                                switchPort: hit.accessPort,
+                                site: hit.site || "CRM",
+                                idf: hit.idf || null,
+                                platform: entry.vendor ? `${entry.vendor} AP (MAC/ARP)` : "AP (MAC/ARP)"
+                            });
+                        }
+                    }
+                }
+            }
+        } catch {
+            // Non-fatal fallback
         }
 
         globalCache.__apUpstreamCache = {

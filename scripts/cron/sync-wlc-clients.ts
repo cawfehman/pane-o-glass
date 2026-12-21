@@ -13,6 +13,8 @@ hydrateEncryptedEnv();
 
 import { execFile } from "child_process";
 import { promisify } from "util";
+import fs from "fs";
+import path from "path";
 import axios from "axios";
 import { prisma } from "@/lib/prisma";
 import { buildSnapshotSubnetCatalog, computeNetworkCidr, findLongestPrefixSubnet, SubnetInfo } from "@/lib/crawler/ipam-sync";
@@ -243,16 +245,37 @@ async function pollArubaController(ctrl: WlcTarget, community: string) {
     const OID_BSSID_ESSID = ".1.3.6.1.4.1.14823.2.2.1.5.2.1.7.1.2";
     const OID_STA_RSSI = ".1.3.6.1.4.1.14823.2.2.1.5.2.2.1.1.14"; // wlanStaRSSI (SNR dB or dBm)
     const OID_IP_NETMASK = ".1.3.6.1.2.1.4.20.1.3"; // IP-MIB ipAdEntNetMask (indexed by IP)
+    // Aruba WLSX-WLAN-MIB wlanAPTable (indexed by 6-octet AP wired Ethernet MAC!)
+    const OID_AP_IP = ".1.3.6.1.4.1.14823.2.2.1.5.2.1.4.1.2";   // wlanAPIpAddress
+    const OID_AP_NAME = ".1.3.6.1.4.1.14823.2.2.1.5.2.1.4.1.3"; // wlanAPName
 
-    const [apRows, roleRows, bssidRows, vlanRows, essidRows, staRssiRows, ipMaskRows] = await Promise.all([
+    const [apRows, roleRows, bssidRows, vlanRows, essidRows, staRssiRows, ipMaskRows, apIpRows, apNameRows] = await Promise.all([
         snmpWalkOid(ctrl.ip, community, OID_USER_AP),
         snmpWalkOid(ctrl.ip, community, OID_USER_ROLE),
         snmpWalkOid(ctrl.ip, community, OID_USER_BSSID),
         snmpWalkOid(ctrl.ip, community, OID_USER_VLAN),
         snmpWalkOid(ctrl.ip, community, OID_BSSID_ESSID),
         snmpWalkOid(ctrl.ip, community, OID_STA_RSSI),
-        snmpWalkOid(ctrl.ip, community, OID_IP_NETMASK)
+        snmpWalkOid(ctrl.ip, community, OID_IP_NETMASK),
+        snmpWalkOid(ctrl.ip, community, OID_AP_IP),
+        snmpWalkOid(ctrl.ip, community, OID_AP_NAME)
     ]);
+
+    // Build AP Directory (AP Name -> Wired Ethernet MAC + Mgmt IP) for MAC-to-switchport fallback
+    const arubaApDir: Array<{ apName: string; apMac: string; apIp: string | null; vendor: string }> = [];
+    const apIpByMac = new Map<string, string>();
+    for (const r of apIpRows) {
+        const mac = oidSuffixToMac(r.oid, OID_AP_IP);
+        const ip = r.value.trim();
+        if (mac && ip && ip !== "0.0.0.0") apIpByMac.set(mac, ip);
+    }
+    for (const r of apNameRows) {
+        const mac = oidSuffixToMac(r.oid, OID_AP_NAME);
+        const name = r.value.trim();
+        if (mac && name) {
+            arubaApDir.push({ apName: name, apMac: mac, apIp: apIpByMac.get(mac) || null, vendor: "Aruba" });
+        }
+    }
 
     const arubaSubnets: SubnetInfo[] = [];
     for (const r of ipMaskRows) {
@@ -375,7 +398,7 @@ async function pollArubaController(ctrl: WlcTarget, community: string) {
         });
     }
 
-    return { apCount: seenAps.size, clients, arubaSubnets };
+    return { apCount: seenAps.size, clients, arubaSubnets, arubaApDir };
 }
 
 async function pollMerakiWireless(apiKey: string) {
@@ -636,6 +659,23 @@ async function run() {
         await prisma.crawlerIpSighting.deleteMany({
             where: { recordType: "WIRELESS", seenAt: { lt: thirtyDaysAgo } }
         }).catch(() => {});
+
+        const apDirectory: Record<string, { apName: string; apMac: string; apIp: string | null; vendor: string }> = {};
+        for (const r of arubaResults) {
+            for (const ap of (r.arubaApDir || [])) {
+                const key = ap.apName.trim().toLowerCase().split(".")[0];
+                if (key) apDirectory[key] = ap;
+            }
+        }
+        if (Object.keys(apDirectory).length > 0) {
+            try {
+                const dataDir = path.join(process.cwd(), "data");
+                if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+                fs.writeFileSync(path.join(dataDir, "ap-mac-directory.json"), JSON.stringify(apDirectory, null, 2), "utf8");
+            } catch {
+                // Non-fatal cache write
+            }
+        }
 
         const ciscoCount = ciscoResults.reduce((s, r) => s + r.clients.length, 0);
         const arubaCount = arubaResults.reduce((s, r) => s + r.clients.length, 0);
