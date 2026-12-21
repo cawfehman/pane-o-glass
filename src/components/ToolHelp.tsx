@@ -118,60 +118,40 @@ export const helpData: Record<string, TooltipDetails> = {
         ]
     },
     crawler: {
-        title: "Cisco Network Crawler & Topology Visualizer",
-        version: "2.0.0",
-        category: "Network Discovery & L3/L2 Path Simulation",
-        description: "Automated recursive CDP/LLDP discovery, multi-tier site & IDF container visualization, Cisco StackWise multi-chassis detection, and hop-by-hop packet forwarding simulation.",
+        title: "Network Crawler, Auto-Atlas & 30-Day IPAM",
+        version: "3.0.0",
+        category: "Network Discovery, Topology & 30-Day IP/MAC Repository",
+        description: "Automated read-only CDP/LLDP/EIGRP discovery, 5-tier Auto-Atlas drill-down topology, Blank Canvas map builder, 30-day real-CIDR IPAM & MAC tracker, Remediation & Hygiene center, and hop-by-hop L3/L2 Path Tracer.",
         capabilities: [
             {
-                title: "Recursive Multi-Hop CDP & LLDP Spidering",
-                detail: "Discovers network topology by crawling seed switches and recursively traversing neighbor switch connections up to a configurable hop limit (1–10 hops). Automatically excludes wireless APs and IP phones.",
-                tag: "Discovery Engine"
+                title: "Auto-Atlas 5-Tier Drill-Down & Blank Canvas",
+                detail: "Automatically builds a navigable 5-tier map (Enterprise → Group → Site → Closet/IDF → Switch). Double-click any container to drill down, use mouse wheel for pure zoom, drag to arrange, or switch to Blank Canvas to build and save custom diagrams.",
+                tag: "Topology Map"
             },
             {
-                title: "Strict Read-Only Enforcement",
-                detail: "Programmatically prevents configuration changes. Whitelists only read-only 'show' inspection commands and terminal formatting, throwing immediate client-side and server-side exceptions if config mode commands are attempted.",
+                title: "IPAM & 30-Day IP / MAC Tracker",
+                detail: "Indexes real-world VLAN SVIs, routing table CIDRs, wired ARP/MAC access ports, multi-vendor wireless clients, and Remote Access VPN IPs with 30-day rolling retention, server-side pagination, and full CSV export.",
+                tag: "30-Day IPAM"
+            },
+            {
+                title: "Situational Hover & Entity Enrichment Drawer",
+                detail: "Hover any IP or MAC in IPAM for an instant PostgreSQL context preview; click to expand the slide-over drawer with Cisco ISE identity & device profile, AP upstream switchport, and MAC-pinned 30-day wireless RF sparkline.",
+                tag: "Cross-Enrichment"
+            },
+            {
+                title: "Remediation & Hygiene Center + Overview Reports",
+                detail: "Surfaces actionable network hygiene issues (Auth Failures, Unreachable devices, Telnet/Legacy SSH, TACACS migration targets, and unverified site codes) alongside fleet-wide port utilization, hardware model, and IOS version reports.",
+                tag: "Hygiene & Reports"
+            },
+            {
+                title: "Strict Read-Only Enforcement & Encrypted Secrets",
+                detail: "Whitelists only read-only 'show' inspection commands over SSH (with optional per-device Telnet fallback) and stores all crawl credentials AES-256-GCM encrypted at rest, decrypted only in memory.",
                 tag: "Security Guard"
             },
             {
-                title: "Layer 3 vs. Layer 2 Type Badging",
-                detail: "Identifies and visually distinguishes routed Layer 3 distribution/core switches (cyan chip) from switched Layer 2 access closets (emerald chip) across cards and drawers.",
-                tag: "L3 / L2 Badging"
-            },
-            {
-                title: "Site & IDF Nested Enclosures",
-                detail: "Automatically parses naming conventions (e.g. '101-id1-swas-1' into Site 101, IDF id1) to render hierarchical boundary containers, with vertical traffic flow (L3 Core on top, L2 access stacks below).",
-                tag: "Containers"
-            },
-            {
-                title: "Collapsible Site Cards & Multi-Row Grid",
-                detail: "Sites wrap across rows (up to 2200px) instead of stretching horizontally. Click [-] on any site header or 'Collapse All' to collapse complex sites into high-level summary cards.",
-                tag: "Macro View"
-            },
-            {
-                title: "Port Channel & Link Aggregation (LAG) Bundling",
-                detail: "Automatically aggregates parallel physical links (e.g. Gi1/0/23 and Gi1/0/24) between switches into unified Port Channel bundles with interactive midpoint tooltips.",
-                tag: "LAG Bundling"
-            },
-            {
-                title: "Cisco StackWise Detection & Port Management",
-                detail: "Detects multi-switch chassis stacks from interface numbering patterns. Highlights stacks with a purple chip and provides member switch filter tabs (Switch 1, Switch 2, etc.) in the Device Inspector.",
-                tag: "StackWise"
-            },
-            {
-                title: "Unverified Boundary Neighbors & Reseeding",
-                detail: "Switches situated at the max-hop boundary that cannot be visited are preserved as ghosted Unverified frontier nodes. Clicking on them provides a 1-click 'Reseed Crawl' workflow.",
-                tag: "Frontier Reseed"
-            },
-            {
-                title: "Hop-by-Hop IPv4 Path Tracer",
-                detail: "Simulates packet routing paths between source and destination IP addresses. Executes Longest Prefix Match (LPM) routing, resolves 802.1Q trunks, SVIs, and ARP table entries.",
+                title: "Hop-by-Hop IPv4 Path Tracer (Live & Historic)",
+                detail: "Simulates Longest Prefix Match (LPM) packet forwarding between source and destination IPs across current or historical 30-day snapshots, resolving trunks, Port Channels (LAG), SVIs, and ARP bindings.",
                 tag: "Path Tracer"
-            },
-            {
-                title: "Sequential Credential Fallback",
-                detail: "Supports sequential authentication failover (e.g., TACACS+ primary domain credentials falling back to emergency local administrative credentials). All entered credentials remain in-memory and ephemeral.",
-                tag: "Auth Failover"
             }
         ],
         colors: [
@@ -179,20 +159,18 @@ export const helpData: Record<string, TooltipDetails> = {
             { name: "Emerald Strip (Layer 2 Switch)", meaning: "Switched access closet stack or IDF switch providing port capacity.", rgb: "#10b981" },
             { name: "Amber Dashed Border (Unverified Boundary)", meaning: "Neighbor switch discovered at the max-hop boundary. Reachable via 1-click reseed.", rgb: "#f59e0b" },
             { name: "Red Node (Unreachable / Failed)", meaning: "Switch failed SSH connection (authentication failure, timeout, or refused).", rgb: "#ef4444" },
-            { name: "Purple Chip [STK] (Cisco StackWise)", meaning: "Multi-chassis switch stack (e.g. Catalyst 9300 / 2960X stack).", rgb: "#a855f7" },
-            { name: "Cyan Edge [Po] (Port Channel / LAG)", meaning: "Bundled multi-link physical interfaces forming an EtherChannel / LAG trunk.", rgb: "#06b6d4" },
-            { name: "Green Dot (Recently Verified)", meaning: "Node successfully verified during crawl snapshot with timestamp.", rgb: "#22c55e" }
+            { name: "Purple Chip [STK] (Cisco StackWise)", meaning: "Multi-chassis switch stack with per-member port inspection.", rgb: "#a855f7" },
+            { name: "Cyan Edge [Po] (Port Channel / LAG)", meaning: "Bundled multi-link physical interfaces forming an EtherChannel / LAG trunk.", rgb: "#06b6d4" }
         ],
         shortcuts: [
-            "Click on any switch card in the diagram to open the Device Inspector Drawer with interfaces, routing tables, and VLANs.",
-            "Click [-] on any site container header to collapse it into a summary card.",
-            "Use the Layout toggle in the control bar to switch between 'Site Containers' and 'Hierarchical Flow'.",
-            "In Path Tracer tab, enter Source and Destination IP to trace forwarding step-by-step.",
+            "Double-click any Group, Site, or Closet container in Auto-Atlas to drill down; scroll wheel zooms without unintended drill-down.",
+            "Click any IP or MAC in the IPAM tab to open the cross-platform Entity Enrichment Drawer (ISE identity + 30d RF + switchport).",
+            "Click Inspect on any item in Remediation & Hygiene to jump straight into Site & IDF Manager with its container highlighted.",
             "Press Esc or click backdrop to close modals and drawers."
         ],
         backgroundJobs: [
-            "SSH Discovery Worker: Spawns multi-threaded Netmiko workers streaming console logs over Server-Sent Events (SSE).",
-            "PostgreSQL Persistence: Saves snapshots, switches, interfaces, routes, and correlated links directly into PostgreSQL."
+            "Nightly Network Crawler: Automated multi-worker read-only discovery with per-snapshot log retention and concurrency lock.",
+            "30-Day IPAM Indexer: Correlates wired SVIs/ARP/MAC tables and routing table CIDRs into PostgreSQL with 30-day rolling pruning."
         ]
     },
     firewall: {
@@ -291,45 +269,46 @@ export const helpData: Record<string, TooltipDetails> = {
     },
     ise: {
         title: "Cisco ISE Center",
-        version: "2.0.0",
-        category: "Network Access & Endpoint Triage",
-        description: "Query active wired/wireless endpoint connection sessions, diagnose authentication failures, and verify port security.",
+        version: "3.0.0",
+        category: "Network Access, RF Telemetry & Endpoint Triage",
+        description: "Query active wired/wireless endpoint sessions, diagnose RADIUS authentication failures, and inspect end-to-end connection paths enriched with live & 30-day wireless RF (RSSI/SNR) and CDP upstream switchports.",
         capabilities: [
             {
-                title: "Endpoint Session Tracking",
-                detail: "Query active wired and wireless endpoint connection sessions by MAC address, username, or IP address. Surfaces active session duration, NAS port, and Network Access Device.",
+                title: "Endpoint Session & Device Profile Tracking",
+                detail: "Query active wired and wireless sessions by MAC address, username, or IP address. Surfaces hardware manufacturer/model, endpoint profile, AD group context, NAS port, and VLAN/SGT assignment.",
                 tag: "Session Lookup"
             },
             {
-                title: "Authentication Protocol Inspection",
-                detail: "Inspect user login sessions, Auth protocols (EAP-TLS, PEAP, MAB), Network Devices, and assigned Security Group Tags (SGT) or VLAN assignments.",
-                tag: "Protocol Triage"
+                title: "Live & 30-Day Historical RF (RSSI / SNR) on Connection Path",
+                detail: "Displays real-time RSSI (dBm) and SNR (dB) on the Endpoint ↔ AP link across Cisco, Aruba, and Meraki wireless controllers — and automatically falls back to the MAC-pinned 30-day historical RF average when inspecting past auth failures.",
+                tag: "RF Enrichment"
             },
             {
-                title: "Real-Time RADIUS Failure Analysis",
-                detail: "Diagnose endpoint authentication failures and policy rejections in real time with 1-click RADIUS packet breakdown (e.g. expired certificates, bad credentials, MAB rejection).",
+                title: "AP → Upstream Switch & Port Attribution (CDP)",
+                detail: "Automatically correlates wireless Access Points in the Connection Path diagram with their physical upstream switch, switchport, and closet/IDF from the latest Network Crawler snapshot.",
+                tag: "Topology Link"
+            },
+            {
+                title: "Real-Time RADIUS Failure Analysis & Time-Travel",
+                detail: "Diagnose endpoint authentication failures (expired certificates, bad credentials, MAB rejection) and click any historical attempt in the timeline to reconstruct its connection path.",
                 tag: "Triage Engine"
             },
             {
-                title: "Port Security & Connection Path Verification",
-                detail: "Verify live port connection paths (Switch hostname, Interface name, and Port Security profiles) to confirm physical location of connected devices.",
-                tag: "Port Audit"
-            },
-            {
-                title: "Corporate Site Directory & Maps",
-                detail: "Look up physical corporate site addresses, floor maps, IDF closet assignments, and site contact lists.",
-                tag: "Site Directory"
+                title: "30-Day Wireless Experience Grading",
+                detail: "Evaluates each wireless endpoint's 30-day signal history (pinned strictly to its MAC address across DHCP IP renewals) to surface EXCELLENT / GOOD / FAIR / POOR RF health right in the endpoint node.",
+                tag: "RF Experience"
             }
         ],
         colors: [
-            { name: "Green (Active / Authenticated)", meaning: "Successful active endpoint authentication and network authorization.", rgb: "#22c55e" },
-            { name: "Red (Failure / Rejected)", meaning: "Authentication failure or authorization profile rejection in ISE.", rgb: "#ef4444" },
-            { name: "Blue (Informational)", meaning: "Informational syslog profile or session state update.", rgb: "#3b82f6" },
-            { name: "Gray (Internal RFC 1918)", meaning: "IP is local/private (RFC 1918) and bypassed external Geolocation.", rgb: "#9ca3af" }
+            { name: "Green (Active / Good RF ≥ -68 dBm)", meaning: "Successful authentication or healthy wireless signal strength.", rgb: "#22c55e" },
+            { name: "Amber (Fair RF -69 to -72 dBm / Warning)", meaning: "Borderline wireless signal or non-critical session warning.", rgb: "#f59e0b" },
+            { name: "Red (Failure / Weak RF < -72 dBm)", meaning: "Authentication rejection in ISE or poor wireless signal quality.", rgb: "#ef4444" },
+            { name: "Blue (Informational)", meaning: "Informational syslog profile or passive identity session.", rgb: "#3b82f6" }
         ],
         shortcuts: [
-            "Click any MAC address to copy formatted MAC address to clipboard.",
-            "Click [Triage Failure] to view raw RADIUS packet details."
+            "Click any node in the Connection Path diagram (Endpoint, Access Point, WLC, ISE) to inspect detailed telemetry and upstream switchport info.",
+            "Click any historical attempt in Auth History to load a Time-Travel connection path.",
+            "Click any MAC address to copy it to clipboard."
         ]
     },
     vpn: {
@@ -344,7 +323,7 @@ export const helpData: Record<string, TooltipDetails> = {
         capabilities: [
             {
                 title: "Imprivata Confirm ID RADIUS Failure Correlation",
-                detail: "Automatically correlates generic Cisco FTD authentication failures ('Rejected: reason = Unspecified' or 'Invalid password') against OG Graylog Imprivata RADIUS logs (Stream 5cb4d070b2090233f76b8852) to distinguish Bad AD Password / Policy Denials from MFA Push Timeouts (where the user's AD password was valid) and Invalid Usernames.",
+                detail: "Automatically correlates generic Cisco FTD authentication failures ('Rejected: reason = Unspecified' or 'Invalid password') against Imprivata RADIUS logs in Graylog to distinguish Bad AD Password / Policy Denials from MFA Push Timeouts (where the user's AD password was valid) and Invalid Usernames.",
                 tag: "Imprivata RADIUS"
             },
             {
@@ -826,7 +805,7 @@ export const helpData: Record<string, TooltipDetails> = {
             },
             {
                 title: "Imprivata Confirm ID RADIUS Correlation & MFA Timeout Shield",
-                detail: "Enriches generic NetScaler 'External authentication server denied access' and 'Failed policy = Imprivata-prod' events with the exact Imprivata RADIUS verdict from OG Graylog (5cb4d070b2090233f76b8852). Smart Guardian automatically protects US IPs where Imprivata verified the user's AD password succeeded and only the Confirm ID smartphone push timed out.",
+                detail: "Enriches generic NetScaler 'External authentication server denied access' and 'Failed policy = Imprivata-prod' events with the exact Imprivata RADIUS verdict from Graylog. Smart Guardian automatically protects US IPs where Imprivata verified the user's AD password succeeded and only the Confirm ID smartphone push timed out.",
                 tag: "Imprivata RADIUS"
             },
             {
@@ -871,7 +850,7 @@ export const helpData: Record<string, TooltipDetails> = {
             "Click any username or IP in tables to pivot directly into the User & IP Investigator timeline."
         ],
         backgroundJobs: [
-            "OG Graylog Stream 5c055e3ab20902046cedcfcd: Ingests and extracts 3rd-party Citrix NetScaler syslog feeds (source 172.18.221.60, ns_module, ns_action, client_ip, username).",
+            "Graylog Citrix NetScaler Syslog Stream: Ingests and extracts NetScaler AAA syslog feeds (ns_module, ns_action, client_ip, username).",
             "Citrix Login Auto-Shun Engine: Evaluates Guardian protection rules and synchronizes pending login anomalies asynchronously.",
             "CVE-2026 Auto-Shun Engine: Optional toggleable background scanner for critical CVE-2026-88771/72 exploit signatures (manual/paused by default)."
         ]
@@ -997,7 +976,7 @@ export const helpData: Record<string, TooltipDetails> = {
         capabilities: [
             {
                 title: "Imprivata RADIUS & OneSign SSO Multi-Hop Attribution",
-                detail: "Unmasks opaque AD lockouts where Event 4740/4625/4776 only records 'CDC-CHS01' or 'Unknown Caller' by correlating within ±20s against OG Graylog Imprivata streams (5cb4d070b2090233f76b8852 & 5d0127d2b20902acd15b35d8). Traces the exact RADIUS NAS Client (Citrix NetScaler 172.18.221.60, StoreFront 172.16.32.224, Keleman VPN 172.16.1.249, Wilmington VPN 172.18.166.138) AND hops to the external Client Public IP, Geo/ISP, or clinical workstation hostname/MAC.",
+                detail: "Unmasks opaque AD lockouts where Event 4740/4625/4776 only records an intermediary domain controller or 'Unknown Caller' by correlating within ±20s against Imprivata RADIUS and SSO log streams in Graylog. Traces the exact RADIUS NAS Client (Citrix NetScaler, StoreFront, or Remote Access VPN gateways) AND hops to the external Client Public IP, Geo/ISP, or clinical workstation hostname/MAC.",
                 tag: "Imprivata Multi-Hop"
             },
             {
@@ -1124,6 +1103,56 @@ export const helpData: Record<string, TooltipDetails> = {
         ],
         backgroundJobs: [
             "Meraki Dashboard API v1 Client: Token-bucket rate-limited (<=7 req/sec) GET client with automatic 429 Retry-After handling and 10-minute DHCP pool caching."
+        ]
+    },
+    "wireless": {
+        title: "Enterprise Wireless Monitor",
+        version: "1.0.0",
+        category: "Multi-Vendor Wireless Fleet & RF Experience",
+        description: "Unified wireless monitoring across Cisco WLC, Aruba, and Meraki MR fleets — combining 30-minute client & RF telemetry, AP congestion and gone-dark detection, CDP upstream switchport mapping, and MAC-pinned 30-day wireless experience.",
+        capabilities: [
+            {
+                title: "Multi-Vendor Fleet Visibility (Cisco • Aruba • Meraki)",
+                detail: "Color-coded per-vendor KPI breakdowns and controller cards (Cisco in blue, Aruba in orange, Meraki in green) tracking active clients, 30-day unique endpoints, active APs, SSIDs, and site load.",
+                tag: "Multi-Vendor"
+            },
+            {
+                title: "AP Congestion, RF Health & Gone-Dark AP Watch",
+                detail: "Ranks busiest APs with average client RSSI and weak-client counts (< -72 dBm), and flags APs that were active in the past 7 days but dropped to 0 clients for > 2 hours. Every AP row displays its upstream switch and switchport resolved via CDP.",
+                tag: "AP Health"
+            },
+            {
+                title: "Situational Hover & MAC-Pinned Entity Enrichment Drawer",
+                detail: "Hover any client IP or MAC for an instant context preview; click to expand the slide-over drawer with Cisco ISE identity & device profile, AP upstream switchport, 30-day RF sparkline (pinned strictly to the endpoint's MAC across DHCP renewals), and 1-click cross-links.",
+                tag: "30d RF Experience"
+            },
+            {
+                title: "Live On-Demand RSSI / SNR Probe & Weak Signal Filter",
+                detail: "Run a real-time RSSI (dBm) and SNR (dB) probe directly against Cisco, Aruba, or Meraki controllers for any client, or toggle the Weak Signal (< -72 dBm) filter to isolate endpoints experiencing poor coverage.",
+                tag: "Live Diagnostics"
+            },
+            {
+                title: "Server-Side Pagination, Audited CSV Export & RBAC",
+                detail: "Supports full-fleet pagination without row caps, Excel-safe CSV exports (formula-injection sanitized), dedicated 'wireless' RBAC permission controls, and full audit logging for live probes and bulk exports.",
+                tag: "Security & Audit"
+            }
+        ],
+        colors: [
+            { name: "🔵 Blue (Cisco Wireless)", meaning: "Cisco AireOS / Catalyst WLC controllers, APs, and clients.", rgb: "#38bdf8" },
+            { name: "🟠 Orange (Aruba Wireless)", meaning: "On-premises Aruba wireless controllers, APs, and clients.", rgb: "#fb923c" },
+            { name: "🟢 Green (Meraki Wireless)", meaning: "Meraki cloud-managed MR access points and wireless clients.", rgb: "#34d399" },
+            { name: "🟢 Strong RF (≥ -65 dBm)", meaning: "Healthy wireless signal strength for clinical and enterprise workloads.", rgb: "#10b981" },
+            { name: "🟡 Fair RF (-66 to -72 dBm)", meaning: "Moderate signal strength; monitor for roaming or attenuation.", rgb: "#f59e0b" },
+            { name: "🔴 Weak RF (< -72 dBm)", meaning: "Poor signal strength; potential coverage gap, interference, or sticky client.", rgb: "#f43f5e" }
+        ],
+        shortcuts: [
+            "Click any Wireless Controller card to isolate that controller (automatically clears conflicting Site/SSID/AP filters).",
+            "Hover any Client IP/MAC for a quick summary, or click it to open the full ISE Identity & 30-Day RF Experience Drawer.",
+            "Click any Access Point row in AP Congestion or Gone-Dark AP Watch to inspect its clients or check its upstream switchport.",
+            "Click Weak Signal to filter straight to clients below -72 dBm."
+        ],
+        backgroundJobs: [
+            "WLC Wireless IP Sync (Every 30 Minutes): Read-only SNMP & Meraki API sync recording IP, MAC, AP, SSID, real CIDR, and RSSI/SNR with 30-day rolling retention and System Health staleness monitoring."
         ]
     }
 };

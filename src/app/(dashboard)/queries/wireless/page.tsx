@@ -18,6 +18,7 @@ import {
     CheckCircle2
 } from "lucide-react";
 import { PaginationControls } from "@/components/common/PaginationControls";
+import { ToolHelp } from "@/components/ToolHelp";
 import { EntityEnrichmentDrawer, EntityHoverTrigger, type EntityDrawerTarget } from "@/components/enrichment/EntityEnrichmentDrawer";
 
 function formatTime(iso?: string | null) {
@@ -272,6 +273,7 @@ export default function WirelessMonitorPage() {
                     <div>
                         <h1 className="text-lg font-bold text-white tracking-tight flex items-center gap-2 flex-wrap">
                             Enterprise Wireless Monitor
+                            <ToolHelp toolId="wireless" iconSize={16} />
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/35">
                                 Cisco
                             </span>
