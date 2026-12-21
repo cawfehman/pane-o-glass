@@ -846,7 +846,32 @@ export default function WirelessMonitorPage() {
                                                 <span className="text-slate-300">{ap.controller}</span>
                                             </div>
                                         </td>
-                                        <td className="py-2.5 px-3 text-slate-400 max-w-[200px] truncate">{(ap.ssids || []).join(", ") || "—"}</td>
+                                        <td className="py-2.5 px-3 text-slate-400 max-w-[220px]">
+                                            {(ap.ssids || []).length === 0 ? (
+                                                <span>—</span>
+                                            ) : (
+                                                <div className="relative group/ssid inline-flex items-center gap-1 max-w-full" title={(ap.ssids || []).join(", ")}>
+                                                    <span className="truncate">{(ap.ssids || []).slice(0, 2).join(", ")}</span>
+                                                    {(ap.ssids || []).length > 2 && (
+                                                        <span className="px-1.5 py-0.2 rounded bg-purple-500/20 text-purple-300 border border-purple-500/35 text-[9px] font-bold shrink-0">
+                                                            +{(ap.ssids || []).length - 2}
+                                                        </span>
+                                                    )}
+                                                    <div className="hidden group-hover/ssid:block absolute left-0 top-full mt-1.5 z-50 w-64 p-2.5 rounded-xl bg-slate-900/95 border border-slate-700 shadow-2xl backdrop-blur-md pointer-events-none">
+                                                        <div className="text-[10px] font-sans font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+                                                            SSIDs Observed ({(ap.ssids || []).length})
+                                                        </div>
+                                                        <div className="flex flex-wrap gap-1">
+                                                            {(ap.ssids || []).map((s: string) => (
+                                                                <span key={s} className="px-1.5 py-0.5 rounded bg-purple-950/80 text-purple-200 border border-purple-700/60 text-[10px] font-mono break-all">
+                                                                    {s}
+                                                                </span>
+                                                            ))}
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </td>
                                         <td className="py-2.5 px-3 text-right whitespace-nowrap">
                                             {typeof ap.avgRssi === "number" ? (
                                                 <div>
