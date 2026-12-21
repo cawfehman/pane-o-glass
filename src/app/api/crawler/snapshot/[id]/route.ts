@@ -531,11 +531,28 @@ export async function GET(
             };
         });
 
-        // Collect unique sites & subnets from enrichedDevices (eliminating phantom sites)
+        // Filter Wireless APs out of Topology Map & Site Manager (AP->Switchport data remains in switch cdpNeighbors & Wireless Monitor)
+        const apHostSet = new Set<string>();
+        const filteredDevices = enrichedDevices.filter((dev: any) => {
+            if (dev.isAp) {
+                if (dev.hostname) apHostSet.add(String(dev.hostname).toLowerCase());
+                return false;
+            }
+            return true;
+        });
+
+        const rawLinks = links || snapshot.links || [];
+        const filteredLinks = rawLinks.filter((l: any) => {
+            const src = String(l.sourceHostname || l.source || "").toLowerCase();
+            const dst = String(l.targetHostname || l.target || "").toLowerCase();
+            return !apHostSet.has(src) && !apHostSet.has(dst);
+        });
+
+        // Collect unique sites & subnets from filteredDevices (eliminating phantom AP sites like 2N-)
         const sites = new Set<string>();
         const subnets = new Set<string>();
 
-        for (const dev of enrichedDevices) {
+        for (const dev of filteredDevices) {
             if (dev.site) sites.add(dev.site);
             let intfs: Record<string, any> = {};
             try {
@@ -567,21 +584,21 @@ export async function GET(
                 reseedFrontier: snapshot.reseedFrontier || [],
             },
             summary: {
-                totalDevices: devices.length,
-                reachable,
-                unreachable,
+                totalDevices: filteredDevices.length,
+                reachable: filteredDevices.filter((d: any) => d.status === "REACHABLE").length,
+                unreachable: filteredDevices.filter((d: any) => d.status !== "REACHABLE" && !d.excludeFromFailures).length,
                 routers,
                 l3Switches,
                 l2Switches,
-                totalLinks: (links || snapshot.links || []).length,
+                totalLinks: filteredLinks.length,
                 siteCount: sites.size,
                 sites: Array.from(sites).sort(),
                 subnetCount: subnets.size
             },
             siteDirectory,
             folders: snapshotFolders,
-            devices: enrichedDevices,
-            links: links || snapshot.links || []
+            devices: filteredDevices,
+            links: filteredLinks
         };
 
         setCachedSnapshot(cleanId, responseData);
