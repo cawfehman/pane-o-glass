@@ -40,6 +40,14 @@ export default async function QueriesPage() {
             icon: <Wifi size={24} className="text-cyan-400" />
         },
         {
+            id: 'crawler',
+            category: 'Perimeter & Access',
+            title: "Enterprise Network",
+            href: "/admin/crawler",
+            description: "5-tier Auto-Atlas topology, Site & IDF Manager, 30-day real-CIDR IPAM & MAC tracker, Remediation & Hygiene, and hop-by-hop Path Tracer.",
+            icon: <Network size={24} className="text-cyan-400" />
+        },
+        {
             id: 'ise',
             category: 'Perimeter & Access',
             title: "Cisco ISE Center",

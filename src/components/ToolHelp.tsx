@@ -118,7 +118,7 @@ export const helpData: Record<string, TooltipDetails> = {
         ]
     },
     crawler: {
-        title: "Network Crawler, Auto-Atlas & 30-Day IPAM",
+        title: "Enterprise Network (Topology, IPAM & Path Tracer)",
         version: "3.0.0",
         category: "Network Discovery, Topology & 30-Day IP/MAC Repository",
         description: "Automated read-only CDP/LLDP/EIGRP discovery, 5-tier Auto-Atlas drill-down topology, Blank Canvas map builder, 30-day real-CIDR IPAM & MAC tracker, Remediation & Hygiene center, and hop-by-hop L3/L2 Path Tracer.",

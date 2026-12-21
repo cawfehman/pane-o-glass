@@ -116,7 +116,7 @@ export default async function NetworkToolsPage() {
                                         <div className="bg-cyan-500/10 p-3 rounded-full text-cyan-400">
                                             <Network size={24} />
                                         </div>
-                                        <h3 className="m-0 text-text-primary">Cisco Network Crawler &amp; Path Tracer</h3>
+                                        <h3 className="m-0 text-text-primary">Enterprise Network</h3>
                                     </div>
                                     <span className="px-2 py-0.5 rounded text-[0.65rem] font-bold uppercase tracking-wider bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
                                         Network &amp; Admin
@@ -134,7 +134,7 @@ export default async function NetworkToolsPage() {
                                     <div className="bg-white/5 p-3 rounded-full text-text-muted">
                                         <Network size={24} />
                                     </div>
-                                    <h3 className="m-0 text-text-muted">Cisco Network Crawler</h3>
+                                    <h3 className="m-0 text-text-muted">Enterprise Network</h3>
                                 </div>
                                 <span className="px-2 py-0.5 rounded text-[0.65rem] font-bold uppercase tracking-wider bg-red-500/15 text-red-400 border border-red-500/30">
                                     Restricted

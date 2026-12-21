@@ -67,7 +67,7 @@ export default function SidebarClient({ role, permissions = [] }: { role: string
                     {(isAnalyst || permissions.length > 0) && (
                         <>
                             {/* Perimeter & Access Group */}
-                            {(hasPermission('firewall') || hasPermission('meraki') || hasPermission('wireless') || hasPermission('ise') || hasPermission('ise-tacacs') || hasPermission('account-lockout')) && (
+                            {(hasPermission('firewall') || hasPermission('meraki') || hasPermission('wireless') || hasPermission('crawler') || hasPermission('ise') || hasPermission('ise-tacacs') || hasPermission('account-lockout')) && (
                                 <>
                                     <div className="nav-section mt-3">Perimeter & Access</div>
                                     <div className={isCollapsed ? "flex flex-col gap-1" : "ml-4 flex flex-col gap-1"}>
@@ -102,6 +102,17 @@ export default function SidebarClient({ role, permissions = [] }: { role: string
                                             >
                                                 <Wifi size={18} className="shrink-0 text-cyan-400" />
                                                 <span className="nav-text">Enterprise Wireless</span>
+                                            </Link>
+                                        )}
+                                        {hasPermission('crawler') && (
+                                            <Link 
+                                                href="/admin/crawler" 
+                                                onClick={closeMobile}
+                                                title={isCollapsed ? "Enterprise Network" : undefined}
+                                                className={`nav-link text-[0.9rem] ${pathname.startsWith("/admin/crawler") ? "active" : ""}`}
+                                            >
+                                                <Network size={18} className="shrink-0 text-cyan-400" />
+                                                <span className="nav-text">Enterprise Network</span>
                                             </Link>
                                         )}
                                         {hasPermission('ise') && (
@@ -184,7 +195,7 @@ export default function SidebarClient({ role, permissions = [] }: { role: string
                             )}
 
                             {/* Threat Intelligence & Telemetry Group */}
-                            {(hasPermission('hibp-account') || hasPermission('hibp-domain') || hasPermission('threat-intel') || hasPermission('ironport') || hasPermission('bec') || hasPermission('etd') || hasPermission('netscaler') || hasPermission('notification-center') || hasPermission('crawler')) && (
+                            {(hasPermission('hibp-account') || hasPermission('hibp-domain') || hasPermission('threat-intel') || hasPermission('ironport') || hasPermission('bec') || hasPermission('etd') || hasPermission('netscaler') || hasPermission('notification-center')) && (
                                 <>
                                     <div className="nav-section mt-3">Threat & Mail Telemetry</div>
                                     <div className={isCollapsed ? "flex flex-col gap-1" : "ml-4 flex flex-col gap-1"}>
@@ -274,17 +285,6 @@ export default function SidebarClient({ role, permissions = [] }: { role: string
                                         >
                                             <BellRing size={18} className="shrink-0 text-amber-400" />
                                             <span className="nav-text">Notification Center</span>
-                                        </Link>
-                                    )}
-                                    {hasPermission('crawler') && (
-                                        <Link 
-                                            href="/admin/crawler" 
-                                            onClick={closeMobile}
-                                            title={isCollapsed ? "Network Crawler" : undefined}
-                                            className={`nav-link text-[0.9rem] ${pathname.startsWith("/admin/crawler") ? "active" : ""}`}
-                                        >
-                                            <Network size={18} className="shrink-0 text-cyan-400" />
-                                            <span className="nav-text">Network Crawler</span>
                                         </Link>
                                     )}
                                     </div>

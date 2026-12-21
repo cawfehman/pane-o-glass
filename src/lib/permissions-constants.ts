@@ -12,7 +12,7 @@ export const TOOLS = [
     { id: 'hibp-account', name: 'HIBP Account Security' },
     { id: 'hibp-domain', name: 'HIBP Domain Security' },
     { id: 'vectra', name: 'Vectra Forensic Analysis' },
-    { id: 'crawler', name: 'Netcrawler & Site Hierarchy' },
+    { id: 'crawler', name: 'Enterprise Network' },
     { id: 'threat-intel', name: 'Threat Intelligence reputation' },
     { id: 'notification-center', name: 'Breach Notification Center' },
     { id: 'graylog-exporter', name: 'Graylog Bulk Exporter' },

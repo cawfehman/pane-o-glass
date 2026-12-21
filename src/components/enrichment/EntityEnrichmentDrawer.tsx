@@ -602,7 +602,7 @@ export function EntityEnrichmentDrawer({
                             className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold inline-flex items-center gap-1 no-underline"
                         >
                             <Server className="w-3.5 h-3.5" />
-                            <span>Crawler / IPAM</span>
+                            <span>Enterprise Network</span>
                         </Link>
                     </div>
                 </div>
