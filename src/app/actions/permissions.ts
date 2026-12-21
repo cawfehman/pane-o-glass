@@ -306,6 +306,9 @@ export async function getPermissionsForRole(role: string) {
         if ((roleUpper === 'ADMIN' || roleUpper === 'NETWORK') && !configured.has('voice')) {
             allowedTools.add('voice');
         }
+        if ((roleUpper === 'ADMIN' || roleUpper === 'ANALYST' || roleUpper === 'NETWORK') && !configured.has('palo-alto')) {
+            allowedTools.add('palo-alto');
+        }
 
         return Array.from(allowedTools);
     } catch (error) {
@@ -430,6 +433,7 @@ export async function hasPermission(role: string, toolId: string, userId?: strin
         if (toolId === 'wireless' && (roleUpper === 'ADMIN' || roleUpper === 'NETWORK')) return true;
         if (toolId === 'protocol-hygiene' && (roleUpper === 'ADMIN' || roleUpper === 'ANALYST')) return true;
         if (toolId === 'voice' && (roleUpper === 'ADMIN' || roleUpper === 'NETWORK')) return true;
+        if (toolId === 'palo-alto' && (roleUpper === 'ADMIN' || roleUpper === 'ANALYST' || roleUpper === 'NETWORK')) return true;
 
         return false;
     } catch (error) {

@@ -6,7 +6,7 @@ import {
     LayoutDashboard, Wrench, Shield, Server, Network, Lock, 
     ShieldAlert, ShieldCheck, Globe, Map, Users, Key, 
     ClipboardList, Activity, MessageSquare, Mail, BellRing, FileText, Layers,
-    DownloadCloud, Link2, UserX, Archive, Cloud, Wifi, PhoneCall
+    DownloadCloud, Link2, UserX, Archive, Cloud, Wifi, PhoneCall, Flame
 } from "lucide-react";
 import packageJson from "../../package.json";
 import FeedbackModal from "./FeedbackModal";
@@ -67,7 +67,7 @@ export default function SidebarClient({ role, permissions = [] }: { role: string
                     {(isAnalyst || permissions.length > 0) && (
                         <>
                             {/* Perimeter & Access Group */}
-                            {(hasPermission('firewall') || hasPermission('meraki') || hasPermission('wireless') || hasPermission('crawler') || hasPermission('voice') || hasPermission('ise') || hasPermission('ise-tacacs') || hasPermission('account-lockout')) && (
+                            {(hasPermission('firewall') || hasPermission('palo-alto') || hasPermission('meraki') || hasPermission('wireless') || hasPermission('crawler') || hasPermission('voice') || hasPermission('ise') || hasPermission('ise-tacacs') || hasPermission('account-lockout')) && (
                                 <>
                                     <div className="nav-section mt-3">Perimeter & Access</div>
                                     <div className={isCollapsed ? "flex flex-col gap-1" : "ml-4 flex flex-col gap-1"}>
@@ -80,6 +80,17 @@ export default function SidebarClient({ role, permissions = [] }: { role: string
                                             >
                                                 <Shield size={18} className="shrink-0" />
                                                 <span className="nav-text">Cisco Firewall Utilities</span>
+                                            </Link>
+                                        )}
+                                        {hasPermission('palo-alto') && (
+                                            <Link 
+                                                href="/queries/palo-alto" 
+                                                onClick={closeMobile}
+                                                title={isCollapsed ? "Cape Palo Alto Firewalls" : undefined}
+                                                className={`nav-link text-[0.9rem] ${pathname.startsWith("/queries/palo-alto") ? "active" : ""}`}
+                                            >
+                                                <Flame size={18} className="shrink-0 text-orange-400" />
+                                                <span className="nav-text">Cape Palo Alto</span>
                                             </Link>
                                         )}
                                         {hasPermission('meraki') && (

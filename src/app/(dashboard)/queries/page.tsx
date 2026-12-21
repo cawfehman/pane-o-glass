@@ -24,6 +24,14 @@ export default async function QueriesPage() {
             icon: <Shield size={24} />
         },
         {
+            id: 'palo-alto',
+            category: 'Perimeter & Access',
+            title: "Cape Palo Alto Firewall",
+            href: "/queries/palo-alto",
+            description: "PA-3020 interface throughput & utilization, top talkers, traffic allow/deny search, IPS threats, and HA system alerts.",
+            icon: <Shield size={24} className="text-orange-400" />
+        },
+        {
             id: 'meraki',
             category: 'Perimeter & Access',
             title: "Cisco Meraki Cloud Infrastructure",
