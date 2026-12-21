@@ -12,7 +12,9 @@ import {
     Search,
     AlertTriangle,
     ShieldCheck,
-    Loader2
+    Loader2,
+    Flame,
+    X
 } from "lucide-react";
 import { PaginationControls } from "@/components/common/PaginationControls";
 import {
@@ -55,6 +57,8 @@ export default function ProtocolHygienePage() {
     const [error, setError] = useState<string | null>(null);
 
     const [search, setSearch] = useState("");
+    const [siteFilter, setSiteFilter] = useState<string | null>(null);
+    const [sortMode, setSortMode] = useState<"worst" | "clients" | "recent" | "oldest">("worst");
     const [page, setPage] = useState(1);
     const [limit, setLimit] = useState(50);
     const [drawerTarget, setDrawerTarget] = useState<EntityDrawerTarget | null>(null);
@@ -85,12 +89,52 @@ export default function ProtocolHygienePage() {
         fetchReport(false);
     }, [category, windowKey, localOnly]);
 
+    const baseRows = useMemo(() => {
+        return (Array.isArray(data?.rows) ? data.rows : []).filter((r: any) => showQuiet || !r.isQuiet7d);
+    }, [data, showQuiet]);
+
+    const scoreRow = (r: any) => {
+        if (category === "ntlm") return (r.failureCount || 0) * 10 + (r.eventCount || 0);
+        if (category === "ssh") return (r.eventCount || 0) * Math.max(1, (r.weaknesses || []).length);
+        if (category === "tls") {
+            const v = String(r.sslVersion || "").toLowerCase();
+            const mult = v.includes("ssl") ? 4 : v.includes("1.0") ? 2 : 1;
+            return (r.eventCount || 0) * mult + (r.uniqueClients || 0) * 5;
+        }
+        return (r.eventCount || 0) + ((r.bindErrors || 0) + (r.logonFailures || 0)) * 5;
+    };
+
+    const worstOffenders = useMemo(() => {
+        const activeOnly = baseRows.filter((r: any) => !r.isQuiet7d);
+        const pool = activeOnly.length > 0 ? activeOnly : baseRows;
+        return [...pool].sort((a, b) => scoreRow(b) - scoreRow(a)).slice(0, 5);
+    }, [baseRows, category]);
+
+    const topSites = useMemo(() => {
+        const counts = new Map<string, number>();
+        for (const r of baseRows) {
+            if (r.site) counts.set(r.site, (counts.get(r.site) || 0) + 1);
+        }
+        return Array.from(counts.entries())
+            .map(([site, count]) => ({ site, count }))
+            .sort((a, b) => b.count - a.count)
+            .slice(0, 8);
+    }, [baseRows]);
+
     const filteredRows = useMemo(() => {
-        const list = (Array.isArray(data?.rows) ? data.rows : []).filter((r: any) => showQuiet || !r.isQuiet7d);
+        let list = baseRows;
+        if (siteFilter) list = list.filter((r: any) => r.site === siteFilter);
         const q = search.trim().toLowerCase();
-        if (!q) return list;
-        return list.filter((r: any) => JSON.stringify(r).toLowerCase().includes(q));
-    }, [data, search, showQuiet]);
+        if (q) list = list.filter((r: any) => JSON.stringify(r).toLowerCase().includes(q));
+        const copy = [...list];
+        copy.sort((a: any, b: any) => {
+            if (sortMode === "worst") return scoreRow(b) - scoreRow(a);
+            if (sortMode === "clients") return (b.uniqueClients || 0) - (a.uniqueClients || 0) || (b.eventCount || 0) - (a.eventCount || 0);
+            if (sortMode === "oldest") return String(a.firstSeen || a.lastSeen || "").localeCompare(String(b.firstSeen || b.lastSeen || ""));
+            return String(b.lastSeen || "").localeCompare(String(a.lastSeen || ""));
+        });
+        return copy;
+    }, [baseRows, siteFilter, search, sortMode, category]);
 
     const paginatedRows = useMemo(() => {
         const start = (page - 1) * limit;
@@ -217,7 +261,7 @@ export default function ProtocolHygienePage() {
                         <button
                             key={t.id}
                             type="button"
-                            onClick={() => { setCategory(t.id); setSearch(""); setPage(1); }}
+                            onClick={() => { setCategory(t.id); setSearch(""); setSiteFilter(null); setPage(1); }}
                             className={`text-left p-3.5 rounded-2xl border transition cursor-pointer ${
                                 active
                                     ? "bg-slate-900 border-sky-500/60 shadow-lg"
@@ -245,6 +289,98 @@ export default function ProtocolHygienePage() {
                 </div>
             )}
 
+            {/* Top 5 Worst Offenders Spotlight & Site Breakdown */}
+            {!loading && worstOffenders.length > 0 && (
+                <div className="rounded-2xl bg-slate-900/70 border border-rose-500/30 p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                            <Flame className="w-4 h-4 text-rose-400" />
+                            <h2 className="text-xs font-bold uppercase tracking-wider text-rose-200">
+                                Top 5 Worst Offenders ({tabs.find(t => t.id === category)?.label})
+                            </h2>
+                            <span className="text-[10px] text-slate-400">Ranked by severity &amp; volume — click any card to inspect endpoint</span>
+                        </div>
+                        {topSites.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                                <span className="text-[10px] font-sans uppercase text-slate-500 font-bold">Sites:</span>
+                                {topSites.map(s => (
+                                    <button
+                                        key={s.site}
+                                        type="button"
+                                        onClick={() => { setSiteFilter(curr => curr === s.site ? null : s.site); setPage(1); }}
+                                        className={`px-2 py-0.5 rounded-lg border transition cursor-pointer ${
+                                            siteFilter === s.site
+                                                ? "bg-cyan-500/25 text-cyan-200 border-cyan-400/60 font-bold"
+                                                : "bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600"
+                                        }`}
+                                    >
+                                        {s.site} <span className="text-cyan-300">({s.count})</span>
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-5 gap-2.5">
+                        {worstOffenders.map((off: any, idx: number) => {
+                            const maxMetric = Math.max(1, ...worstOffenders.map((x: any) => category === "ntlm" ? (x.failureCount || 1) : (x.eventCount || 1)));
+                            const metricVal = category === "ntlm" ? (off.failureCount || 0) : (off.eventCount || 0);
+                            const pct = Math.max(12, Math.round((metricVal / maxMetric) * 100));
+                            const primaryIp = (category === "ldap" || category === "ntlm") ? off.srcIp : off.destIp;
+                            const title = category === "ntlm"
+                                ? (off.username || off.srcIp)
+                                : category === "tls"
+                                ? (off.sni || off.destHostname || `${off.destIp}:${off.destPort}`)
+                                : category === "ldap"
+                                ? (off.srcHostname || off.srcIp)
+                                : (off.destHostname || `${off.destIp}:${off.destPort}`);
+                            const sub = category === "ntlm"
+                                ? `${off.srcIp} → ${off.destIp}`
+                                : category === "tls"
+                                ? `${off.destIp}:${off.destPort} • ${off.sslVersion}`
+                                : category === "ldap"
+                                ? `→ ${off.destIp}:${off.destPort}`
+                                : `${off.destIp}:${off.destPort} • ${(off.weaknesses || [])[0] || "Weak SSH"}`;
+
+                            return (
+                                <button
+                                    key={off.key}
+                                    type="button"
+                                    onClick={() => setDrawerTarget({ ip: primaryIp, mac: off.macAddress })}
+                                    className="text-left p-3 rounded-xl bg-slate-950/85 hover:bg-slate-900 border border-slate-800 hover:border-rose-500/50 transition cursor-pointer flex flex-col justify-between gap-2"
+                                >
+                                    <div className="flex items-start justify-between gap-2">
+                                        <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 font-mono text-[10px] font-bold">
+                                            #{idx + 1}
+                                        </span>
+                                        {off.site && (
+                                            <span className="font-mono text-[10px] text-cyan-300">{off.site}</span>
+                                        )}
+                                    </div>
+                                    <div className="min-w-0">
+                                        <div className="text-xs font-mono font-bold text-white truncate" title={title}>{title}</div>
+                                        <div className="text-[10px] font-mono text-slate-400 truncate mt-0.5" title={sub}>{sub}</div>
+                                    </div>
+                                    <div className="space-y-1">
+                                        <div className="flex items-center justify-between text-[10px] font-mono">
+                                            <span className="text-rose-300 font-bold">
+                                                {metricVal.toLocaleString()} {category === "ntlm" ? "fails" : "events"}
+                                            </span>
+                                            {off.uniqueClients > 1 && (
+                                                <span className="text-slate-400">{off.uniqueClients} clients</span>
+                                            )}
+                                        </div>
+                                        <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                                            <div className="h-full bg-gradient-to-r from-amber-500 to-rose-500 rounded-full" style={{ width: `${pct}%` }} />
+                                        </div>
+                                    </div>
+                                </button>
+                            );
+                        })}
+                    </div>
+                </div>
+            )}
+
             {/* Table Container */}
             <div className="rounded-2xl bg-slate-900/70 border border-slate-800 overflow-hidden flex flex-col">
                 <div className="p-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
@@ -259,6 +395,25 @@ export default function ProtocolHygienePage() {
                                 className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-sky-500"
                             />
                         </div>
+
+                        <select
+                            value={sortMode}
+                            onChange={(e) => { setSortMode(e.target.value as any); setPage(1); }}
+                            className="bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-slate-200 font-semibold"
+                            title="Sort findings"
+                        >
+                            <option value="worst">Sort: Worst Offenders</option>
+                            <option value="clients">Sort: Most Affected Clients</option>
+                            <option value="recent">Sort: Most Recent</option>
+                            <option value="oldest">Sort: Longest Running</option>
+                        </select>
+
+                        {siteFilter && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 font-mono">
+                                Site: {siteFilter}
+                                <button type="button" onClick={() => setSiteFilter(null)} className="cursor-pointer"><X className="w-3 h-3" /></button>
+                            </span>
+                        )}
 
                         {category === "tls" && (
                             <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
