@@ -50,6 +50,15 @@ function decodeDisconnectCause(rawCode?: string | null): { code: string | null; 
     return { code: clean, label: `Cause 0x${clean}`, isNormal: clean === "0" };
 }
 
+function parseIosTimestamp(raw?: string | null): number | null {
+    if (!raw) return null;
+    // Format: "14:20:23.226 EST Mon Dec 21 2026"
+    const m = raw.trim().match(/^(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+\S+\s+\S+\s+([A-Za-z]{3}\s+\d{1,2}\s+\d{4})$/);
+    if (!m) return null;
+    const d = new Date(`${m[2]} ${m[1]}`);
+    return isNaN(d.getTime()) ? null : d.getTime();
+}
+
 function getOgGraylogConfig() {
     const baseUrl = (process.env.OG_GRAYLOG_URL || "https://graylog.cooperhealth.edu:9000").replace(/^"|"$/g, "").replace(/\/$/, "");
     const rawToken = (process.env.OG_GRAYLOG_API_TOKEN || "").replace(/^"|"$/g, "");
@@ -77,6 +86,7 @@ export async function GET(request: NextRequest) {
         const q = (searchParams.get("q") || "").trim();
         const gateway = (searchParams.get("gateway") || "").trim();
         const failuresOnly = searchParams.get("failuresOnly") === "1";
+        const issueFilter = (searchParams.get("issue") || "all").toLowerCase(); // all | abnormal | oneway | noaudio | short
         const isExport = searchParams.get("export") === "1";
 
         const cfg = getOgGraylogConfig();
@@ -206,31 +216,58 @@ export async function GET(request: NextRequest) {
             const corrId = String(m.feature_correlation_id || (connMatch ? connMatch[1] : "") || "").trim() || `${srcGw}-${m.timestamp}`;
 
             const callingMatch = raw.match(/cgn:([^\s,]+)/i);
-            const calledMatch = raw.match(/cdn:([^\s,]+)/i) || raw.match(/PeerAddress\s+([^\s,]+)/i);
+            const calledMatch = raw.match(/cdn:([^\s,]+)/i);
+            const peerAddrMatch = raw.match(/PeerAddress\s+([^\s,]+)/i);
             const causeMatch = raw.match(/DisconnectCause\s+([0-9A-Fa-f]+)/i);
             const causeTextMatch = raw.match(/DisconnectText\s+([^,]+)/i);
             const legTypeMatch = raw.match(/CallLegType\s+(\d+)/i);
+            const callOriginMatch = raw.match(/CallOrigin\s+(\d+)/i);
             const setupMatch = raw.match(/SetupTime\s+([^,]+)/i);
             const connectMatch = raw.match(/ConnectTime\s+([^,]+)/i);
             const discMatch = raw.match(/DisconnectTime\s+([^,]+)/i);
+            const txPktsMatch = raw.match(/TransmitPackets\s+(\d+)/i);
+            const rxPktsMatch = raw.match(/ReceivePackets\s+(\d+)/i);
+            const txBytesMatch = raw.match(/TransmitBytes\s+(\d+)/i);
+            const rxBytesMatch = raw.match(/ReceiveBytes\s+(\d+)/i);
 
-            const callingNumber = String(m.calling_number || (callingMatch ? callingMatch[1] : "") || "").trim() || null;
-            const calledNumber = String(m.called_number || (calledMatch ? calledMatch[1] : "") || "").trim() || null;
+            const callOrigin = callOriginMatch ? Number(callOriginMatch[1]) : null; // 1 = Originate (Outbound), 2 = Answer (Inbound)
+            const peerAddr = peerAddrMatch ? peerAddrMatch[1].trim() : null;
+            const callingNumber = String(m.calling_number || (callingMatch ? callingMatch[1] : "") || (callOrigin === 2 ? (peerAddr || "") : "")).trim() || null;
+            const calledNumber = String(m.called_number || (calledMatch ? calledMatch[1] : "") || (callOrigin === 1 ? (peerAddr || "") : "")).trim() || null;
             const decodedCause = decodeDisconnectCause(causeMatch ? causeMatch[1] : null);
-            const causeLabel = causeTextMatch ? `${causeTextMatch[1].trim()} (${decodedCause.code || ""})` : decodedCause.label;
+            const causeLabel = causeTextMatch ? causeTextMatch[1].trim() : decodedCause.label;
+
+            const setupMs = parseIosTimestamp(setupMatch ? setupMatch[1] : null);
+            const connectMs = parseIosTimestamp(connectMatch ? connectMatch[1] : null);
+            const discMs = parseIosTimestamp(discMatch ? discMatch[1] : null);
+            const durationSec = connectMs !== null && discMs !== null ? Math.max(0, Number(((discMs - connectMs) / 1000).toFixed(1))) : null;
+            const ringSec = setupMs !== null && connectMs !== null ? Math.max(0, Number(((connectMs - setupMs) / 1000).toFixed(1))) : null;
+
+            const txPackets = txPktsMatch ? Number(txPktsMatch[1]) : null;
+            const rxPackets = rxPktsMatch ? Number(rxPktsMatch[1]) : null;
+            const txBytes = txBytesMatch ? Number(txBytesMatch[1]) : null;
+            const rxBytes = rxBytesMatch ? Number(rxBytesMatch[1]) : null;
 
             const legEntry = {
                 timestamp: String(m.timestamp || ""),
                 gateway: srcGw,
                 eventType: raw.includes("VOIP_CALL_HISTORY") ? "CALL_HISTORY" : raw.includes("VOIP_FEAT_HISTORY") ? "FEAT_HISTORY" : "SYSLOG",
                 legType: legTypeMatch ? (legTypeMatch[1] === "2" ? "VoIP/SIP" : legTypeMatch[1] === "1" ? "POTS/TDM" : `Leg ${legTypeMatch[1]}`) : null,
+                direction: callOrigin === 2 ? "Inbound" : callOrigin === 1 ? "Outbound" : null,
+                peerAddress: peerAddr,
                 featureName: m.feature_name || null,
                 causeCode: decodedCause.code,
                 causeLabel: decodedCause.code ? causeLabel : null,
                 setupTime: setupMatch ? setupMatch[1].trim() : null,
                 connectTime: connectMatch ? connectMatch[1].trim() : null,
                 disconnectTime: discMatch ? discMatch[1].trim() : null,
-                raw: raw.replace(/\s+/g, " ").slice(0, 340)
+                durationSec,
+                ringSec,
+                txPackets,
+                rxPackets,
+                txBytes,
+                rxBytes,
+                raw: raw.replace(/\s+/g, " ").slice(0, 420)
             };
 
             const existing = callsMap.get(corrId);
@@ -243,6 +280,11 @@ export async function GET(request: NextRequest) {
                     causeCode: decodedCause.code,
                     causeLabel: decodedCause.code ? causeLabel : "In-Progress / Feature",
                     isAbnormal: Boolean(decodedCause.code && !decodedCause.isNormal),
+                    durationSec,
+                    ringSec,
+                    txPackets,
+                    rxPackets,
+                    hasMediaStats: txPackets !== null && rxPackets !== null,
                     timestamp: String(m.timestamp || ""),
                     legCount: 1,
                     legs: [legEntry]
@@ -252,6 +294,17 @@ export async function GET(request: NextRequest) {
                 existing.legs.push(legEntry);
                 if (!existing.callingNumber && callingNumber) existing.callingNumber = callingNumber;
                 if (!existing.calledNumber && calledNumber) existing.calledNumber = calledNumber;
+                if (durationSec !== null && (existing.durationSec === null || durationSec > existing.durationSec)) {
+                    existing.durationSec = durationSec;
+                }
+                if (ringSec !== null && (existing.ringSec === null || ringSec > existing.ringSec)) {
+                    existing.ringSec = ringSec;
+                }
+                if (txPackets !== null && rxPackets !== null) {
+                    existing.hasMediaStats = true;
+                    existing.txPackets = Math.max(existing.txPackets ?? 0, txPackets);
+                    existing.rxPackets = Math.max(existing.rxPackets ?? 0, rxPackets);
+                }
                 if (!existing.causeCode && decodedCause.code) {
                     existing.causeCode = decodedCause.code;
                     existing.causeLabel = causeLabel;
@@ -267,9 +320,56 @@ export async function GET(request: NextRequest) {
             }
         }
 
-        let rows = Array.from(callsMap.values()).sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-        if (failuresOnly) {
+        const allCalls = Array.from(callsMap.values()).map(call => {
+            const dur = call.durationSec;
+            const tx = call.txPackets ?? 0;
+            const rx = call.rxPackets ?? 0;
+            const isOneWayAudio = Boolean(
+                call.hasMediaStats &&
+                (dur === null || dur >= 2) &&
+                ((tx >= 20 && rx === 0) || (rx >= 20 && tx === 0))
+            );
+            const isZeroAudio = Boolean(call.hasMediaStats && dur !== null && tx === 0 && rx === 0);
+            const isShortDrop = Boolean(dur !== null && dur > 0 && dur < 3);
+            const audioHealth: "TWO_WAY" | "ONE_WAY" | "NO_AUDIO" | "UNKNOWN" =
+                !call.hasMediaStats
+                    ? "UNKNOWN"
+                    : isOneWayAudio
+                    ? "ONE_WAY"
+                    : isZeroAudio
+                    ? "NO_AUDIO"
+                    : "TWO_WAY";
+            return {
+                ...call,
+                audioHealth,
+                isOneWayAudio,
+                isZeroAudio,
+                isShortDrop
+            };
+        }).sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+
+        const summary = {
+            totalCalls: allCalls.length,
+            abnormalCount: allCalls.filter(c => c.isAbnormal).length,
+            oneWayAudioCount: allCalls.filter(c => c.isOneWayAudio).length,
+            zeroAudioCount: allCalls.filter(c => c.isZeroAudio).length,
+            shortDropCount: allCalls.filter(c => c.isShortDrop).length,
+            avgDurationSec: (() => {
+                const withDur = allCalls.filter(c => typeof c.durationSec === "number" && c.durationSec > 0);
+                if (!withDur.length) return 0;
+                return Math.round(withDur.reduce((s, c) => s + c.durationSec, 0) / withDur.length);
+            })()
+        };
+
+        let rows = allCalls;
+        if (failuresOnly || issueFilter === "abnormal") {
             rows = rows.filter(r => r.isAbnormal);
+        } else if (issueFilter === "oneway") {
+            rows = rows.filter(r => r.isOneWayAudio);
+        } else if (issueFilter === "noaudio") {
+            rows = rows.filter(r => r.isZeroAudio);
+        } else if (issueFilter === "short") {
+            rows = rows.filter(r => r.isShortDrop);
         }
 
         logAudit(
@@ -284,7 +384,8 @@ export async function GET(request: NextRequest) {
             window: windowKey,
             totalEvents: Number(res.data?.total_results ?? msgs.length),
             gateways: Array.from(gatewaysSet).sort(),
-            abnormalCount: rows.filter(r => r.isAbnormal).length,
+            summary,
+            abnormalCount: summary.abnormalCount,
             rows
         });
     } catch (err: any) {

@@ -39,6 +39,14 @@ function formatTime(iso?: string | null) {
     }
 }
 
+function formatDuration(sec?: number | null) {
+    if (sec === null || sec === undefined) return "—";
+    if (sec < 60) return `${sec}s`;
+    const m = Math.floor(sec / 60);
+    const s = Math.round(sec % 60);
+    return `${m}m ${s}s`;
+}
+
 export default function CiscoVoiceTriagePage() {
     const [tab, setTab] = useState<VoiceTab>("cdr");
     const [windowKey, setWindowKey] = useState<WindowKey>("24h");
@@ -46,6 +54,7 @@ export default function CiscoVoiceTriagePage() {
     const [submittedQuery, setSubmittedQuery] = useState("");
     const [gatewayFilter, setGatewayFilter] = useState("");
     const [failuresOnly, setFailuresOnly] = useState(false);
+    const [issueFilter, setIssueFilter] = useState<"all" | "abnormal" | "oneway" | "noaudio" | "short">("all");
 
     const [data, setData] = useState<any>(null);
     const [loading, setLoading] = useState(false);
@@ -61,7 +70,8 @@ export default function CiscoVoiceTriagePage() {
             const params = new URLSearchParams({
                 tab,
                 window: windowKey,
-                failuresOnly: failuresOnly ? "1" : "0"
+                failuresOnly: failuresOnly ? "1" : "0",
+                issue: tab === "cdr" ? issueFilter : "all"
             });
             const qVal = qOverride !== undefined ? qOverride : submittedQuery;
             if (qVal.trim()) params.set("q", qVal.trim());
@@ -82,7 +92,7 @@ export default function CiscoVoiceTriagePage() {
 
     useEffect(() => {
         fetchVoice();
-    }, [tab, windowKey, gatewayFilter, failuresOnly]);
+    }, [tab, windowKey, gatewayFilter, failuresOnly, issueFilter]);
 
     const rows = Array.isArray(data?.rows) ? data.rows : [];
     const paginatedRows = useMemo(() => {
@@ -105,8 +115,8 @@ export default function CiscoVoiceTriagePage() {
         let headers: string[] = [];
         let csvRows: any[][] = [];
         if (tab === "cdr") {
-            headers = ["Timestamp", "Gateway", "Calling Number", "Called Number", "Disconnect Cause", "Abnormal", "Legs", "Correlation ID"];
-            csvRows = rows.map((r: any) => [r.timestamp, r.gateway, r.callingNumber || "", r.calledNumber || "", r.causeLabel, r.isAbnormal ? "YES" : "NO", r.legCount, r.correlationId]);
+            headers = ["Timestamp", "Gateway", "Calling Number", "Called Number", "Duration (s)", "Ring (s)", "Tx Packets", "Rx Packets", "Audio Health", "Disconnect Cause", "Abnormal", "Legs", "Correlation ID"];
+            csvRows = rows.map((r: any) => [r.timestamp, r.gateway, r.callingNumber || "", r.calledNumber || "", r.durationSec ?? "", r.ringSec ?? "", r.txPackets ?? "", r.rxPackets ?? "", r.audioHealth || "", r.causeLabel, r.isAbnormal ? "YES" : "NO", r.legCount, r.correlationId]);
         } else {
             headers = ["Timestamp", "UserID", "Event Type", "Resource", "Status", "Client Address", "Severity"];
             csvRows = rows.map((r: any) => [r.timestamp, r.userId, r.eventType, r.resource, r.status, r.clientAddress, r.severity]);
@@ -244,15 +254,17 @@ export default function CiscoVoiceTriagePage() {
                         </select>
                     )}
 
-                    <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer px-2">
-                        <input
-                            type="checkbox"
-                            checked={failuresOnly}
-                            onChange={(e) => setFailuresOnly(e.target.checked)}
-                            className="accent-rose-500 cursor-pointer"
-                        />
-                        <span>{tab === "cdr" ? "Abnormal Disconnects Only" : "Failures Only"}</span>
-                    </label>
+                    {tab === "unity" && (
+                        <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer px-2">
+                            <input
+                                type="checkbox"
+                                checked={failuresOnly}
+                                onChange={(e) => setFailuresOnly(e.target.checked)}
+                                className="accent-rose-500 cursor-pointer"
+                            />
+                            <span>Failures Only</span>
+                        </label>
+                    )}
 
                     <button
                         type="submit"
@@ -262,6 +274,57 @@ export default function CiscoVoiceTriagePage() {
                         Search
                     </button>
                 </form>
+
+                {/* CDR Diagnostic KPI / Quick-Filter Strip */}
+                {tab === "cdr" && data?.summary && (
+                    <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5 pt-2 border-t border-slate-800/80">
+                        <button
+                            type="button"
+                            onClick={() => setIssueFilter("all")}
+                            className={`text-left p-2.5 rounded-xl border transition cursor-pointer ${issueFilter === "all" ? "bg-slate-800/80 border-emerald-500/60" : "bg-slate-950/70 border-slate-800 hover:border-slate-700"}`}
+                        >
+                            <div className="text-[10px] uppercase text-slate-400 font-semibold">Correlated Calls</div>
+                            <div className="text-lg font-bold font-mono text-white">{data.summary.totalCalls}</div>
+                            <div className="text-[10px] text-slate-500 font-mono">Avg Talk: {formatDuration(data.summary.avgDurationSec)}</div>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setIssueFilter(f => f === "abnormal" ? "all" : "abnormal")}
+                            className={`text-left p-2.5 rounded-xl border transition cursor-pointer ${issueFilter === "abnormal" ? "bg-rose-950/50 border-rose-500/60" : "bg-slate-950/70 border-slate-800 hover:border-rose-500/40"}`}
+                        >
+                            <div className="text-[10px] uppercase text-rose-300 font-semibold">Abnormal Disconnects</div>
+                            <div className="text-lg font-bold font-mono text-rose-300">{data.summary.abnormalCount}</div>
+                            <div className="text-[10px] text-slate-500">Non-16 Q.850 causes</div>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setIssueFilter(f => f === "oneway" ? "all" : "oneway")}
+                            className={`text-left p-2.5 rounded-xl border transition cursor-pointer ${issueFilter === "oneway" ? "bg-red-950/50 border-red-500/60" : "bg-slate-950/70 border-slate-800 hover:border-red-500/40"}`}
+                        >
+                            <div className="text-[10px] uppercase text-red-300 font-semibold">One-Way Audio</div>
+                            <div className="text-lg font-bold font-mono text-red-300">{data.summary.oneWayAudioCount}</div>
+                            <div className="text-[10px] text-slate-500">Tx &gt; 0 &amp; Rx = 0 (or vice versa)</div>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setIssueFilter(f => f === "noaudio" ? "all" : "noaudio")}
+                            className={`text-left p-2.5 rounded-xl border transition cursor-pointer ${issueFilter === "noaudio" ? "bg-amber-950/50 border-amber-500/60" : "bg-slate-950/70 border-slate-800 hover:border-amber-500/40"}`}
+                        >
+                            <div className="text-[10px] uppercase text-amber-300 font-semibold">Zero Audio</div>
+                            <div className="text-lg font-bold font-mono text-amber-300">{data.summary.zeroAudioCount}</div>
+                            <div className="text-[10px] text-slate-500">0 Tx / 0 Rx RTP packets</div>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setIssueFilter(f => f === "short" ? "all" : "short")}
+                            className={`text-left p-2.5 rounded-xl border transition cursor-pointer ${issueFilter === "short" ? "bg-sky-950/50 border-sky-500/60" : "bg-slate-950/70 border-slate-800 hover:border-sky-500/40"}`}
+                        >
+                            <div className="text-[10px] uppercase text-sky-300 font-semibold">Instant Drops (&lt;3s)</div>
+                            <div className="text-lg font-bold font-mono text-sky-300">{data.summary.shortDropCount}</div>
+                            <div className="text-[10px] text-slate-500">Connected then dropped</div>
+                        </button>
+                    </div>
+                )}
             </div>
 
             {error && (
@@ -306,6 +369,8 @@ export default function CiscoVoiceTriagePage() {
                                     <th className="py-2.5 px-3">Voice Gateway</th>
                                     <th className="py-2.5 px-3">Calling Number</th>
                                     <th className="py-2.5 px-3">Called Number</th>
+                                    <th className="py-2.5 px-3 text-right">Duration / Ring</th>
+                                    <th className="py-2.5 px-3">RTP Audio (Tx / Rx)</th>
                                     <th className="py-2.5 px-3">Disconnect Cause</th>
                                     <th className="py-2.5 px-3 text-right">Legs</th>
                                     <th className="py-2.5 px-4 text-right">Correlation ID</th>
@@ -327,6 +392,34 @@ export default function CiscoVoiceTriagePage() {
                                                 <td className="py-2.5 px-3 text-cyan-300 font-semibold">{call.gateway}</td>
                                                 <td className="py-2.5 px-3 text-white font-bold">{call.callingNumber || "—"}</td>
                                                 <td className="py-2.5 px-3 text-sky-300 font-bold">{call.calledNumber || "—"}</td>
+                                                <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                                    <div className={call.isShortDrop ? "text-amber-300 font-bold" : "text-slate-200 font-semibold"}>
+                                                        {formatDuration(call.durationSec)}
+                                                    </div>
+                                                    {call.ringSec !== null && call.ringSec !== undefined && (
+                                                        <div className="text-[10px] text-slate-500">Ring {call.ringSec}s</div>
+                                                    )}
+                                                </td>
+                                                <td className="py-2.5 px-3 whitespace-nowrap">
+                                                    {call.hasMediaStats ? (
+                                                        <div className="flex flex-col gap-0.5">
+                                                            <span className={`inline-flex w-fit items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-sans font-bold border ${
+                                                                call.audioHealth === "ONE_WAY"
+                                                                    ? "bg-red-500/20 text-red-200 border-red-500/50"
+                                                                    : call.audioHealth === "NO_AUDIO"
+                                                                    ? "bg-amber-500/20 text-amber-200 border-amber-500/45"
+                                                                    : "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                                                            }`}>
+                                                                {call.audioHealth === "ONE_WAY" ? "ONE-WAY AUDIO" : call.audioHealth === "NO_AUDIO" ? "ZERO AUDIO" : "2-Way RTP"}
+                                                            </span>
+                                                            <span className="text-[10px] text-slate-400">
+                                                                {call.txPackets?.toLocaleString() ?? 0} / {call.rxPackets?.toLocaleString() ?? 0} pkts
+                                                            </span>
+                                                        </div>
+                                                    ) : (
+                                                        <span className="text-slate-600">—</span>
+                                                    )}
+                                                </td>
                                                 <td className="py-2.5 px-3">
                                                     <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-sans font-bold border ${
                                                         call.isAbnormal
@@ -344,7 +437,7 @@ export default function CiscoVoiceTriagePage() {
                                             </tr>
                                             {isOpen && (
                                                 <tr className="bg-slate-950/90">
-                                                    <td colSpan={8} className="p-4">
+                                                    <td colSpan={10} className="p-4">
                                                         <div className="space-y-2">
                                                             <div className="text-[10px] font-sans uppercase tracking-wider text-slate-400 font-bold">
                                                                 Correlated Call Legs &amp; Feature Events ({call.legs.length})
@@ -352,11 +445,22 @@ export default function CiscoVoiceTriagePage() {
                                                             {call.legs.map((leg: any, idx: number) => (
                                                                 <div key={idx} className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1 text-[11px]">
                                                                     <div className="flex flex-wrap items-center justify-between gap-2">
-                                                                        <div className="flex items-center gap-2">
+                                                                        <div className="flex items-center gap-2 flex-wrap">
                                                                             <span className="px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 text-[10px] font-bold">{leg.eventType}</span>
+                                                                            {leg.direction && (
+                                                                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${leg.direction === "Inbound" ? "bg-cyan-950 text-cyan-300" : "bg-indigo-950 text-indigo-300"}`}>
+                                                                                    {leg.direction}{leg.peerAddress ? `: ${leg.peerAddress}` : ""}
+                                                                                </span>
+                                                                            )}
                                                                             {leg.legType && <span className="text-emerald-300">{leg.legType}</span>}
+                                                                            {leg.durationSec !== null && leg.durationSec !== undefined && (
+                                                                                <span className="text-slate-300">Talk: {formatDuration(leg.durationSec)}</span>
+                                                                            )}
+                                                                            {leg.txPackets !== null && leg.rxPackets !== null && (
+                                                                                <span className="text-amber-300">RTP Tx/Rx: {leg.txPackets}/{leg.rxPackets} pkts</span>
+                                                                            )}
                                                                             {leg.featureName && <span className="text-purple-300">Feature: {leg.featureName}</span>}
-                                                                            {leg.causeLabel && <span className="text-amber-300">{leg.causeLabel}</span>}
+                                                                            {leg.causeLabel && <span className="text-rose-300">{leg.causeLabel}</span>}
                                                                         </div>
                                                                         <span className="text-[10px] text-slate-500">{formatTime(leg.timestamp)} • {leg.gateway}</span>
                                                                     </div>
