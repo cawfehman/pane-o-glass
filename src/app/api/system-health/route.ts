@@ -15,15 +15,11 @@ const execAsync = promisify(exec);
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
-    try {
-        const session = await auth();
-        const isAdmin = (session?.user as any)?.role === 'ADMIN';
+const HEALTH_CACHE_TTL_MS = 15 * 1000; // 15s fresh; serve stale immediately while refreshing
+let cachedHealth: { data: any; timestamp: number } | null = null;
+let inflightHealth: Promise<any> | null = null;
 
-        if (!isAdmin) {
-            return new NextResponse("Unauthorized", { status: 401 });
-        }
-
+async function collectSystemHealthMetrics() {
         // Run all independent health probes, host metrics, DB queries, and telemetry in parallel
         const graylogPromise = (async () => {
             const results: any[] = [];
@@ -128,22 +124,20 @@ export async function GET() {
             prisma.shunDatabaseIp.count().catch(() => 0),
             (async () => {
                 try {
-                    const [totalRows, wirelessRows, snapshotsCount, bounds] = await Promise.all([
+                    const [totalRows, wirelessRows, snapshotsCount, oldestRow, newestRow] = await Promise.all([
                         prisma.crawlerIpSighting.count(),
                         prisma.crawlerIpSighting.count({ where: { recordType: "WIRELESS" } }),
                         prisma.crawlSnapshot.count(),
-                        prisma.crawlerIpSighting.aggregate({
-                            _min: { seenAt: true },
-                            _max: { seenAt: true }
-                        })
+                        prisma.crawlerIpSighting.findFirst({ orderBy: { seenAt: "asc" }, select: { seenAt: true } }),
+                        prisma.crawlerIpSighting.findFirst({ orderBy: { seenAt: "desc" }, select: { seenAt: true } })
                     ]);
                     return {
                         totalRows,
                         wiredRows: Math.max(0, totalRows - wirelessRows),
                         wirelessRows,
                         snapshotsCount,
-                        oldestSeenAt: bounds._min.seenAt ? bounds._min.seenAt.toISOString() : null,
-                        newestSeenAt: bounds._max.seenAt ? bounds._max.seenAt.toISOString() : null
+                        oldestSeenAt: oldestRow?.seenAt ? oldestRow.seenAt.toISOString() : null,
+                        newestSeenAt: newestRow?.seenAt ? newestRow.seenAt.toISOString() : null
                     };
                 } catch {
                     return null;
@@ -201,7 +195,37 @@ export async function GET() {
             } : null
         };
 
-        return NextResponse.json(metrics);
+        cachedHealth = { data: metrics, timestamp: Date.now() };
+        return metrics;
+}
+
+export async function GET(request: Request) {
+    try {
+        const session = await auth();
+        const isAdmin = (session?.user as any)?.role === 'ADMIN';
+
+        if (!isAdmin) {
+            return new NextResponse("Unauthorized", { status: 401 });
+        }
+
+        const { searchParams } = new URL(request.url);
+        const forceRefresh = searchParams.get("refresh") === "true";
+        const now = Date.now();
+
+        if (!forceRefresh && cachedHealth) {
+            const isFresh = (now - cachedHealth.timestamp) < HEALTH_CACHE_TTL_MS;
+            if (!isFresh && !inflightHealth) {
+                inflightHealth = collectSystemHealthMetrics().finally(() => { inflightHealth = null; });
+            }
+            return NextResponse.json({ ...cachedHealth.data, cached: true, stale: !isFresh });
+        }
+
+        if (inflightHealth) {
+            return NextResponse.json(await inflightHealth);
+        }
+
+        inflightHealth = collectSystemHealthMetrics().finally(() => { inflightHealth = null; });
+        return NextResponse.json(await inflightHealth);
 
     } catch (error) {
         console.error("Health API Error:", error);

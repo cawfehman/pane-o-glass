@@ -14,15 +14,39 @@ interface CacheEntry<T> {
 }
 
 const SESSIONS_CACHE_FILE = path.join(process.cwd(), ".anyconnect_sessions_cache.json");
+const SUMMARY_CACHE_FILE = path.join(process.cwd(), ".anyconnect_summary_cache.json");
+const POOLS_CACHE_FILE = path.join(process.cwd(), ".anyconnect_pools_cache.json");
 
 let cachedSummary: CacheEntry<any> | null = null;
 let cachedPools: CacheEntry<any> | null = null;
 let cachedSessions: CacheEntry<any> | null = null;
+let inflightSummaryFetch: Promise<any> | null = null;
+let inflightPoolsFetch: Promise<any> | null = null;
 let inflightSessionsFetch: Promise<any> | null = null;
 
-const TTL_SUMMARY_MS = 25 * 1000; // 25 seconds
-const TTL_POOLS_MS = 60 * 1000;   // 60 seconds
-const TTL_SESSIONS_MS = 150 * 1000; // 2.5 minutes (Stale-While-Revalidate window)
+const TTL_SUMMARY_MS = 60 * 1000;   // 60 seconds fresh (SWR serves stale immediately)
+const TTL_POOLS_MS = 120 * 1000;    // 2 minutes fresh (SWR serves stale immediately)
+const TTL_SESSIONS_MS = 150 * 1000; // 2.5 minutes fresh (SWR serves stale immediately)
+const MAX_STALE_DISK_MS = 24 * 60 * 60 * 1000; // Serve stale disk cache up to 24h while refreshing in background
+
+function readDiskCache(filePath: string): CacheEntry<any> | null {
+    try {
+        if (!fs.existsSync(filePath)) return null;
+        const parsed = JSON.parse(fs.readFileSync(filePath, "utf-8"));
+        if (parsed?.timestamp && parsed?.data && (Date.now() - parsed.timestamp) < MAX_STALE_DISK_MS) {
+            return parsed;
+        }
+    } catch {}
+    return null;
+}
+
+function writeDiskCache(filePath: string, entry: CacheEntry<any>) {
+    try {
+        const tmpFile = `${filePath}.tmp.${Date.now()}`;
+        fs.writeFileSync(tmpFile, JSON.stringify(entry), "utf-8");
+        fs.renameSync(tmpFile, filePath);
+    } catch {}
+}
 
 async function resolvePythonCommand(): Promise<string> {
     if (process.env.PYTHON_PATH) return process.env.PYTHON_PATH;
@@ -107,15 +131,11 @@ export async function GET(req: NextRequest) {
             });
         }
 
-        // 2. Summary Request
-        if (action === "summary") {
-            if (!refresh && cachedSummary && (now - cachedSummary.timestamp) < TTL_SUMMARY_MS) {
-                return NextResponse.json({ ...cachedSummary.data, cached: true });
-            }
-
+        // Helper fetchers with Stale-While-Revalidate + disk persistence
+        const fetchSummaryLive = async () => {
             const raw = await runFtdCli(["--action", "ra_summary", "--target", firewall]);
             const gateways = Array.isArray(raw) ? raw : [];
-            
+
             // Distinguish Active vs Standby nodes to prevent double-counting replicated sessions
             const activeGateways = gateways.filter((g) => g.haRole === "ACTIVE" || (!g.haRole && (g.activeAnyConnect || 0) > 0));
             const standbyGateways = gateways.filter((g) => g.haRole === "STANDBY");
@@ -135,16 +155,27 @@ export async function GET(req: NextRequest) {
                 timestamp: new Date().toISOString()
             };
 
-            cachedSummary = { data, timestamp: now };
-            return NextResponse.json(data);
-        }
+            cachedSummary = { data, timestamp: Date.now() };
+            writeDiskCache(SUMMARY_CACHE_FILE, cachedSummary);
+            return data;
+        };
 
-        // 3. Pools Request
-        if (action === "pools") {
-            if (!refresh && cachedPools && (now - cachedPools.timestamp) < TTL_POOLS_MS) {
-                return NextResponse.json({ ...cachedPools.data, cached: true });
+        const getSummarySWR = async () => {
+            if (!cachedSummary) cachedSummary = readDiskCache(SUMMARY_CACHE_FILE);
+            const isFresh = cachedSummary && (Date.now() - cachedSummary.timestamp) < TTL_SUMMARY_MS;
+            if (!refresh && isFresh) return { ...cachedSummary!.data, cached: true };
+            if (!refresh && cachedSummary) {
+                if (!inflightSummaryFetch) {
+                    inflightSummaryFetch = fetchSummaryLive().finally(() => { inflightSummaryFetch = null; });
+                }
+                return { ...cachedSummary.data, cached: true, stale: true };
             }
+            if (inflightSummaryFetch) return await inflightSummaryFetch;
+            inflightSummaryFetch = fetchSummaryLive().finally(() => { inflightSummaryFetch = null; });
+            return await inflightSummaryFetch;
+        };
 
+        const fetchPoolsLive = async () => {
             const raw = await runFtdCli(["--action", "ra_pools", "--target", firewall]);
             const pools: any[] = [];
             if (Array.isArray(raw)) {
@@ -181,31 +212,46 @@ export async function GET(req: NextRequest) {
                 timestamp: new Date().toISOString()
             };
 
-            cachedPools = { data, timestamp: now };
-            return NextResponse.json(data);
+            cachedPools = { data, timestamp: Date.now() };
+            writeDiskCache(POOLS_CACHE_FILE, cachedPools);
+            return data;
+        };
+
+        const getPoolsSWR = async () => {
+            if (!cachedPools) cachedPools = readDiskCache(POOLS_CACHE_FILE);
+            const isFresh = cachedPools && (Date.now() - cachedPools.timestamp) < TTL_POOLS_MS;
+            if (!refresh && isFresh) return { ...cachedPools!.data, cached: true };
+            if (!refresh && cachedPools) {
+                if (!inflightPoolsFetch) {
+                    inflightPoolsFetch = fetchPoolsLive().finally(() => { inflightPoolsFetch = null; });
+                }
+                return { ...cachedPools.data, cached: true, stale: true };
+            }
+            if (inflightPoolsFetch) return await inflightPoolsFetch;
+            inflightPoolsFetch = fetchPoolsLive().finally(() => { inflightPoolsFetch = null; });
+            return await inflightPoolsFetch;
+        };
+
+        // 2. Summary Request (SWR)
+        if (action === "summary") {
+            return NextResponse.json(await getSummarySWR());
+        }
+
+        // 3. Pools Request (SWR)
+        if (action === "pools") {
+            return NextResponse.json(await getPoolsSWR());
         }
 
         // 4. Full Sessions List (Stale-While-Revalidate Engine)
         if (action === "sessions") {
+            if (!cachedSessions) {
+                cachedSessions = readDiskCache(SESSIONS_CACHE_FILE);
+            }
             const isFresh = cachedSessions && (now - cachedSessions.timestamp) < TTL_SESSIONS_MS;
 
             // 1. If fresh cache exists and not forced refresh, return immediately (<10ms)
             if (!refresh && isFresh) {
                 return NextResponse.json({ ...cachedSessions!.data, cached: true });
-            }
-
-            // 1b. Check persisted disk cache written by background pre-warm worker
-            if (!refresh) {
-                try {
-                    if (fs.existsSync(SESSIONS_CACHE_FILE)) {
-                        const fileContent = fs.readFileSync(SESSIONS_CACHE_FILE, "utf-8");
-                        const parsed = JSON.parse(fileContent);
-                        if (parsed?.timestamp && (now - parsed.timestamp) < TTL_SESSIONS_MS && parsed?.data) {
-                            cachedSessions = parsed;
-                            return NextResponse.json({ ...cachedSessions!.data, cached: true, prewarmed: true });
-                        }
-                    }
-                } catch {}
             }
 
             // Function to perform the live multi-firewall retrieval and deduplication
@@ -296,36 +342,10 @@ export async function GET(req: NextRequest) {
             return NextResponse.json(data);
         }
 
-        // 5. Default "all" dashboard package (combines summary + pools in parallel)
+        // 5. Default "all" dashboard package (combines summary + pools in parallel with SWR)
         const [summaryRes, poolsRes] = await Promise.all([
-            (!refresh && cachedSummary && (now - cachedSummary.timestamp) < TTL_SUMMARY_MS)
-                ? Promise.resolve(cachedSummary.data)
-                : runFtdCli(["--action", "ra_summary", "--target", firewall]).then(raw => {
-                    const gateways = Array.isArray(raw) ? raw : [];
-                    const totalActive = gateways.reduce((acc, g) => acc + (g.activeAnyConnect || 0), 0);
-                    const totalPeak = gateways.reduce((acc, g) => acc + (g.peakAnyConnect || 0), 0);
-                    const totalCapacity = gateways.reduce((acc, g) => acc + (g.deviceCapacity || 10000), 0);
-                    const d = { success: true, totalActive, totalPeak, totalCapacity, gateways, timestamp: new Date().toISOString() };
-                    cachedSummary = { data: d, timestamp: now };
-                    return d;
-                }),
-            (!refresh && cachedPools && (now - cachedPools.timestamp) < TTL_POOLS_MS)
-                ? Promise.resolve(cachedPools.data)
-                : runFtdCli(["--action", "ra_pools", "--target", firewall]).then(raw => {
-                    const pools: any[] = [];
-                    if (Array.isArray(raw)) {
-                        for (const r of raw) {
-                            if (r.success && Array.isArray(r.pools)) pools.push(...r.pools);
-                        }
-                    }
-                    const totalIps = pools.reduce((acc, p) => acc + (p.totalIps || 0), 0);
-                    const usedIps = pools.reduce((acc, p) => acc + (p.usedIps || 0), 0);
-                    const freeIps = pools.reduce((acc, p) => acc + (p.freeIps || 0), 0);
-                    const utilizationPercent = totalIps > 0 ? Number(((usedIps / totalIps) * 100).toFixed(1)) : 0;
-                    const d = { success: true, pools, summary: { totalIps, usedIps, freeIps, utilizationPercent }, timestamp: new Date().toISOString() };
-                    cachedPools = { data: d, timestamp: now };
-                    return d;
-                })
+            getSummarySWR(),
+            getPoolsSWR()
         ]);
 
         return NextResponse.json({
