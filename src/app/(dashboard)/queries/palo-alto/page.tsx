@@ -143,8 +143,8 @@ function csvSafe(val: unknown): string {
     return `"${neutralized.replace(/"/g, '""')}"`;
 }
 
-function severityBadgeClass(sev: string): string {
-    switch (sev.toLowerCase()) {
+function severityBadgeClass(sev?: string | null): string {
+    switch (String(sev || "informational").toLowerCase()) {
         case "critical":
             return "bg-rose-500/20 text-rose-300 border-rose-500/40";
         case "high":
@@ -207,6 +207,15 @@ export default function CapePaloAltoPage() {
         fetchData();
     }, [fetchData]);
 
+    const handleTabChange = (nextTab: TabKey) => {
+        if (nextTab === tab) return;
+        setLoading(true);
+        setData(null);
+        setError(null);
+        setPage(1);
+        setTab(nextTab);
+    };
+
     const handleSearchSubmit = (e: React.FormEvent) => {
         e.preventDefault();
         setActiveSearch(searchInput.trim());
@@ -220,7 +229,9 @@ export default function CapePaloAltoPage() {
         setSelectedAction("");
     };
 
-    const rows: any[] = useMemo(() => (Array.isArray(data?.rows) ? data.rows : []), [data]);
+    const activeData = data?.tab === tab ? data : null;
+    const isTabLoading = loading || (!activeData && !error);
+    const rows: any[] = useMemo(() => (Array.isArray(activeData?.rows) ? activeData.rows : []), [activeData]);
     const paginatedRows = useMemo(() => {
         const start = (page - 1) * pageSize;
         return rows.slice(start, start + pageSize);
@@ -278,10 +289,10 @@ export default function CapePaloAltoPage() {
         fetch(`/api/palo-alto?tab=${tab}&window=${windowKey}&export=1${activeSearch ? `&q=${encodeURIComponent(activeSearch)}` : ""}`).catch(() => {});
     };
 
-    const interfaces: InterfaceMetric[] = data?.interfaces || [];
-    const topTalkers: TopTalker[] = data?.topTalkers || [];
-    const topRules: TopRule[] = data?.topRules || [];
-    const zones: string[] = data?.zones || [];
+    const interfaces: InterfaceMetric[] = activeData?.interfaces || [];
+    const topTalkers: TopTalker[] = activeData?.topTalkers || [];
+    const topRules: TopRule[] = activeData?.topRules || [];
+    const zones: string[] = activeData?.zones || [];
     const hasActiveFilter = Boolean(activeSearch || selectedIntf || selectedZone || selectedAction);
 
     return (
@@ -347,7 +358,7 @@ export default function CapePaloAltoPage() {
                 <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-2">
                         <button
-                            onClick={() => setTab("traffic")}
+                            onClick={() => handleTabChange("traffic")}
                             className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 border transition ${
                                 tab === "traffic"
                                     ? "bg-orange-500/15 text-orange-300 border-orange-500/40"
@@ -358,7 +369,7 @@ export default function CapePaloAltoPage() {
                             Traffic &amp; Interfaces
                         </button>
                         <button
-                            onClick={() => setTab("threats")}
+                            onClick={() => handleTabChange("threats")}
                             className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 border transition ${
                                 tab === "threats"
                                     ? "bg-rose-500/15 text-rose-300 border-rose-500/40"
@@ -369,7 +380,7 @@ export default function CapePaloAltoPage() {
                             Threats &amp; IPS
                         </button>
                         <button
-                            onClick={() => setTab("system")}
+                            onClick={() => handleTabChange("system")}
                             className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 border transition ${
                                 tab === "system"
                                     ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
@@ -381,13 +392,13 @@ export default function CapePaloAltoPage() {
                         </button>
                     </div>
 
-                    {data?.totalEvents !== undefined && (
+                    {activeData?.totalEvents !== undefined && (
                         <div className="text-xs text-slate-400">
-                            <span className="text-slate-200 font-semibold">{Number(data.totalEvents).toLocaleString()}</span> total events in {windowKey.toUpperCase()}
-                            {tab === "traffic" && data.sampledSessions ? (
+                            <span className="text-slate-200 font-semibold">{Number(activeData.totalEvents).toLocaleString()}</span> total events in {windowKey.toUpperCase()}
+                            {tab === "traffic" && activeData.sampledSessions ? (
                                 <span>
-                                    {" "}· sampled <span className="text-slate-200 font-semibold">{Number(data.sampledSessions).toLocaleString()}</span> sessions
-                                    {data.observedSpanSec ? ` (span ${formatSpan(data.observedSpanSec)})` : ""}
+                                    {" "}· sampled <span className="text-slate-200 font-semibold">{Number(activeData.sampledSessions).toLocaleString()}</span> sessions
+                                    {activeData.observedSpanSec ? ` (span ${formatSpan(activeData.observedSpanSec)})` : ""}
                                 </span>
                             ) : null}
                         </div>
@@ -479,13 +490,13 @@ export default function CapePaloAltoPage() {
             {tab === "traffic" && (
                 <>
                     {/* Summary KPI Row */}
-                    {data?.summary && (
+                    {activeData?.summary && (
                         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                             <div className="glass-panel p-4 rounded-xl border border-slate-800/80">
                                 <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Est. Aggregate Throughput</div>
-                                <div className="text-2xl font-bold text-orange-300 mt-1">{data.summary.estTotalMbps} <span className="text-sm font-normal text-slate-400">Mbps</span></div>
+                                <div className="text-2xl font-bold text-orange-300 mt-1">{activeData.summary.estTotalMbps} <span className="text-sm font-normal text-slate-400">Mbps</span></div>
                                 <div className="text-[11px] text-slate-500 mt-1">
-                                    Volume: {formatBytes(data.summary.totalBytes)} over {formatSpan(data.observedSpanSec)}
+                                    Volume: {formatBytes(activeData.summary.totalBytes)} over {formatSpan(activeData.observedSpanSec)}
                                 </div>
                             </div>
 
@@ -499,17 +510,17 @@ export default function CapePaloAltoPage() {
 
                             <div className="glass-panel p-4 rounded-xl border border-slate-800/80">
                                 <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Allowed Sessions</div>
-                                <div className="text-2xl font-bold text-emerald-400 mt-1">{Number(data.summary.allowCount || 0).toLocaleString()}</div>
+                                <div className="text-2xl font-bold text-emerald-400 mt-1">{Number(activeData.summary.allowCount || 0).toLocaleString()}</div>
                                 <div className="text-[11px] text-slate-500 mt-1">
-                                    {data.sampledSessions ? `${Math.round((data.summary.allowCount / data.sampledSessions) * 100)}% of sampled traffic` : "—"}
+                                    {activeData.sampledSessions ? `${Math.round((activeData.summary.allowCount / activeData.sampledSessions) * 100)}% of sampled traffic` : "—"}
                                 </div>
                             </div>
 
                             <div className="glass-panel p-4 rounded-xl border border-slate-800/80">
                                 <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Denied / Dropped</div>
-                                <div className="text-2xl font-bold text-rose-400 mt-1">{Number(data.summary.denyCount || 0).toLocaleString()}</div>
+                                <div className="text-2xl font-bold text-rose-400 mt-1">{Number(activeData.summary.denyCount || 0).toLocaleString()}</div>
                                 <div className="text-[11px] text-slate-500 mt-1">
-                                    {data.sampledSessions ? `${Math.round((data.summary.denyCount / data.sampledSessions) * 100)}% of sampled traffic` : "—"}
+                                    {activeData.sampledSessions ? `${Math.round((activeData.summary.denyCount / activeData.sampledSessions) * 100)}% of sampled traffic` : "—"}
                                 </div>
                             </div>
                         </div>
@@ -689,7 +700,7 @@ export default function CapePaloAltoPage() {
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/60">
-                                    {loading ? (
+                                    {isTabLoading ? (
                                         <tr>
                                             <td colSpan={7} className="py-12 text-center text-slate-400">
                                                 <RefreshCw size={18} className="animate-spin inline mr-2 text-orange-400" />
@@ -704,7 +715,8 @@ export default function CapePaloAltoPage() {
                                         </tr>
                                     ) : (
                                         (paginatedRows as TrafficRow[]).map(r => {
-                                            const isDeny = r.action.includes("deny") || r.action.includes("drop") || r.action.includes("reset");
+                                            const act = String(r.action || "allow").toLowerCase();
+                                            const isDeny = act.includes("deny") || act.includes("drop") || act.includes("reset");
                                             return (
                                                 <tr key={r.id} className="hover:bg-slate-800/35 transition-colors">
                                                     <td className="py-2.5 px-3 font-mono text-[11px] text-slate-300 whitespace-nowrap">
@@ -753,7 +765,7 @@ export default function CapePaloAltoPage() {
                                                     </td>
                                                     <td className="py-2.5 px-3 text-right font-mono whitespace-nowrap">
                                                         <div className="text-slate-200 font-semibold">{formatBytes(r.totalBytes)}</div>
-                                                        <div className="text-[10px] text-slate-500">{r.packets.toLocaleString()} pkts</div>
+                                                        <div className="text-[10px] text-slate-500">{Number(r.packets ?? 0).toLocaleString()} pkts</div>
                                                     </td>
                                                 </tr>
                                             );
@@ -781,24 +793,24 @@ export default function CapePaloAltoPage() {
             {/* ================= THREATS & IPS TAB ================= */}
             {tab === "threats" && (
                 <>
-                    {data?.severityCounts && (
+                    {activeData?.severityCounts && (
                         <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                             {(["critical", "high", "medium", "low", "informational"] as const).map(sev => (
                                 <div key={sev} className="glass-panel p-3.5 rounded-xl border border-slate-800/80">
                                     <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">{sev}</div>
                                     <div className="text-2xl font-bold text-slate-100 mt-1">
-                                        {Number(data.severityCounts[sev] || 0).toLocaleString()}
+                                        {Number(activeData.severityCounts[sev] || 0).toLocaleString()}
                                     </div>
                                 </div>
                             ))}
                         </div>
                     )}
 
-                    {Array.isArray(data?.topSignatures) && data.topSignatures.length > 0 && (
+                    {Array.isArray(activeData?.topSignatures) && activeData.topSignatures.length > 0 && (
                         <div className="glass-panel p-4 rounded-xl border border-slate-800/80">
                             <div className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2.5">Top Threat Signatures</div>
                             <div className="flex flex-wrap gap-2">
-                                {data.topSignatures.map((s: { signature: string; count: number }) => (
+                                {activeData.topSignatures.map((s: { signature: string; count: number }) => (
                                     <button
                                         key={s.signature}
                                         type="button"
@@ -839,7 +851,7 @@ export default function CapePaloAltoPage() {
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/60">
-                                    {loading ? (
+                                    {isTabLoading ? (
                                         <tr>
                                             <td colSpan={7} className="py-12 text-center text-slate-400">
                                                 <RefreshCw size={18} className="animate-spin inline mr-2 text-rose-400" />
@@ -925,7 +937,7 @@ export default function CapePaloAltoPage() {
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800/60">
-                                {loading ? (
+                                {isTabLoading ? (
                                     <tr>
                                         <td colSpan={6} className="py-12 text-center text-slate-400">
                                             <RefreshCw size={18} className="animate-spin inline mr-2 text-amber-400" />
@@ -952,7 +964,7 @@ export default function CapePaloAltoPage() {
                                                 <div className="text-[10px] text-slate-400">{r.subtype}</div>
                                             </td>
                                             <td className="py-2.5 px-3 text-slate-300 max-w-[460px]">{r.description}</td>
-                                            <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-100">{r.count.toLocaleString()}</td>
+                                            <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-100">{Number(r.count ?? 0).toLocaleString()}</td>
                                             <td className="py-2.5 px-3 font-mono text-[11px] text-slate-400 whitespace-nowrap">
                                                 <div>{formatTs(r.lastSeen)}</div>
                                                 {r.count > 1 && <div className="text-[10px] text-slate-500">First: {formatTs(r.firstSeen)}</div>}
