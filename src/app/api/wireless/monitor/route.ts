@@ -558,6 +558,8 @@ export async function GET(request: NextRequest) {
         let peakActiveClients = 0, peakActiveClientsAt: string | null = null, sumActiveClients = 0, minActiveClients = Infinity;
         let peakUnique24h = 0, peakUnique24hAt: string | null = null, sumUnique24h = 0, minUnique24h = Infinity;
         let peakActiveAps = 0, peakActiveApsAt: string | null = null, sumActiveAps = 0, minActiveAps = Infinity;
+        let peakAvgAssoc = 0, peakAvgAssocAt: string | null = null, sumAvgAssoc = 0, minAvgAssoc = Infinity;
+        let peakSingleApCount = 0, peakSingleApName: string | null = null, peakSingleApAt: string | null = null;
         let peakWeakClients = 0, sumWeakClients = 0;
         let sumAvgRssi = 0, rssiSnapCount = 0, worstAvgRssi: number | null = null;
         const vStats = {
@@ -579,6 +581,11 @@ export async function GET(request: NextRequest) {
             sumActiveAps += s.activeAps;
             if (s.activeAps >= peakActiveAps) { peakActiveAps = s.activeAps; peakActiveApsAt = ts; }
             if (s.activeAps < minActiveAps) minActiveAps = s.activeAps;
+
+            const avgAssoc = s.activeAps > 0 ? Number((s.activeClients / s.activeAps).toFixed(1)) : 0;
+            sumAvgAssoc += avgAssoc;
+            if (avgAssoc >= peakAvgAssoc) { peakAvgAssoc = avgAssoc; peakAvgAssocAt = ts; }
+            if (avgAssoc < minAvgAssoc) minAvgAssoc = avgAssoc;
 
             sumWeakClients += s.weakClients;
             if (s.weakClients > peakWeakClients) peakWeakClients = s.weakClients;
@@ -609,6 +616,11 @@ export async function GET(request: NextRequest) {
                     const n = Number(cnt) || 0;
                     const cur = apStatsAcc.get(apName) || { peak: 0, sum: 0, count: 0 };
                     if (n > cur.peak) cur.peak = n;
+                    if (n >= peakSingleApCount) {
+                        peakSingleApCount = n;
+                        peakSingleApName = apName;
+                        peakSingleApAt = ts;
+                    }
                     cur.sum += n;
                     cur.count += 1;
                     apStatsAcc.set(apName, cur);
@@ -636,6 +648,15 @@ export async function GET(request: NextRequest) {
                 peakAt: peakActiveApsAt,
                 avg: Math.round(sumActiveAps / nSnaps),
                 min: minActiveAps === Infinity ? 0 : minActiveAps
+            },
+            apAssociations: {
+                avgPerAp: Number((sumAvgAssoc / nSnaps).toFixed(1)),
+                peakAvgPerAp: peakAvgAssoc,
+                peakAvgPerApAt: peakAvgAssocAt,
+                minAvgPerAp: minAvgAssoc === Infinity ? 0 : minAvgAssoc,
+                busiestApPeak: peakSingleApCount,
+                busiestApName: peakSingleApName,
+                busiestApAt: peakSingleApAt
             },
             avgRssi: {
                 avg: rssiSnapCount > 0 ? Math.round(sumAvgRssi / rssiSnapCount) : null,
@@ -676,6 +697,7 @@ export async function GET(request: NextRequest) {
                 activeClients: s.activeClients,
                 uniqueClients24h: s.uniqueClients24h,
                 activeAps: s.activeAps,
+                avgAssocPerAp: s.activeAps > 0 ? Number((s.activeClients / s.activeAps).toFixed(1)) : 0,
                 ciscoClients: s.ciscoClients,
                 arubaClients: s.arubaClients,
                 merakiClients: s.merakiClients,

@@ -8,6 +8,7 @@ interface TrendPoint {
     activeClients: number;
     uniqueClients24h: number;
     activeAps: number;
+    avgAssocPerAp: number;
     ciscoClients: number;
     arubaClients: number;
     merakiClients: number;
@@ -20,6 +21,15 @@ interface FleetStats {
     activeClients: { peak: number; peakAt: string | null; avg: number; min: number };
     uniqueClients24h: { peak: number; peakAt: string | null; avg: number; min: number };
     activeAps: { peak: number; peakAt: string | null; avg: number; min: number };
+    apAssociations?: {
+        avgPerAp: number;
+        peakAvgPerAp: number;
+        peakAvgPerApAt: string | null;
+        minAvgPerAp: number;
+        busiestApPeak: number;
+        busiestApName: string | null;
+        busiestApAt: string | null;
+    };
     avgRssi: { avg: number | null; worst: number | null };
     weakClients: { peak: number; avg: number };
     byVendor: {
@@ -52,7 +62,7 @@ export function WirelessFleetTrendCard({
     trend?: TrendPoint[];
     windowLabel: string;
 }) {
-    const [mode, setMode] = useState<"activeClients" | "uniqueClients24h" | "activeAps" | "vendors">("activeClients");
+    const [mode, setMode] = useState<"activeClients" | "uniqueClients24h" | "activeAps" | "avgAssocPerAp" | "vendors">("activeClients");
     const [collapsed, setCollapsed] = useState(false);
 
     const pts = Array.isArray(trend) ? trend : [];
@@ -97,6 +107,19 @@ export function WirelessFleetTrendCard({
             ? { label: "Unique Clients (24h)", color: "#38bdf8", stats: fleetStats?.uniqueClients24h }
             : mode === "activeAps"
             ? { label: "Active APs", color: "#22d3ee", stats: fleetStats?.activeAps }
+            : mode === "avgAssocPerAp"
+            ? {
+                label: "Avg Associations / AP",
+                color: "#c084fc",
+                stats: fleetStats?.apAssociations
+                    ? {
+                        peak: fleetStats.apAssociations.peakAvgPerAp,
+                        peakAt: fleetStats.apAssociations.peakAvgPerApAt,
+                        avg: fleetStats.apAssociations.avgPerAp,
+                        min: fleetStats.apAssociations.minAvgPerAp
+                    }
+                    : null
+            }
             : { label: "Clients by Vendor", color: "#38bdf8", stats: null };
 
     return (
@@ -120,6 +143,7 @@ export function WirelessFleetTrendCard({
                             { id: "activeClients", label: "Active Clients" },
                             { id: "uniqueClients24h", label: "Unique (24h)" },
                             { id: "activeAps", label: "Active APs" },
+                            { id: "avgAssocPerAp", label: "Assoc / AP" },
                             { id: "vendors", label: "By Vendor" }
                         ] as const).map(tab => (
                             <button
@@ -166,6 +190,13 @@ export function WirelessFleetTrendCard({
                                 <span className="text-[10px] font-sans uppercase text-slate-500">Low:</span>
                                 <span className="text-slate-300">{activeMetric.stats.min.toLocaleString()}</span>
                             </div>
+                            {mode === "avgAssocPerAp" && fleetStats.apAssociations?.busiestApName && (
+                                <div className="flex items-center gap-1.5">
+                                    <span className="text-[10px] font-sans uppercase text-slate-500">Busiest AP Peak:</span>
+                                    <span className="text-amber-300 font-bold">{fleetStats.apAssociations.busiestApPeak}</span>
+                                    <span className="text-[10px] text-slate-400">on {fleetStats.apAssociations.busiestApName}</span>
+                                </div>
+                            )}
                             {fleetStats.avgRssi.avg !== null && (
                                 <div className="flex items-center gap-1.5 ml-auto">
                                     <span className="text-[10px] font-sans uppercase text-slate-500">Fleet Avg RF:</span>

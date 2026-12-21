@@ -480,7 +480,7 @@ export default function WirelessMonitorPage() {
                     <div className="mt-1.5 text-2xl font-bold text-cyan-300 font-mono">{summary.activeAps.toLocaleString()}</div>
                     <div className="text-[10px] text-slate-400 mt-0.5 font-mono">
                         {data?.fleetStats?.activeAps
-                            ? `Peak ${data.fleetStats.activeAps.peak.toLocaleString()} • Avg ${data.fleetStats.activeAps.avg.toLocaleString()}`
+                            ? `Peak ${data.fleetStats.activeAps.peak.toLocaleString()} • Avg ${data.fleetStats.activeAps.avg.toLocaleString()}${data?.fleetStats?.apAssociations ? ` (${data.fleetStats.apAssociations.avgPerAp}/AP)` : ""}`
                             : `${summary.totalApsKnown.toLocaleString()} known (7d)`}
                     </div>
                     <VendorMetricStrip
