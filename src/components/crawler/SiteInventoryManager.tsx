@@ -71,13 +71,13 @@ interface SiteInventoryManagerProps {
     onFocusDeviceHandled?: () => void;
 }
 
-export type FreshnessCategory = "fresh" | "recent" | "stale" | "uncrawled" | "failed";
+export type FreshnessCategory = "fresh" | "recent" | "stale" | "expired" | "uncrawled" | "failed";
 
 export interface FreshnessInfo {
     category: FreshnessCategory;
     label: string;
     subLabel: string;
-    color: "emerald" | "amber" | "slate" | "red";
+    color: "emerald" | "yellow" | "orange" | "amber" | "slate" | "red";
     dotClass: string;
     badgeClass: string;
     hoursAgo: number | null;
@@ -116,7 +116,7 @@ export function getDeviceFreshness(device: any): FreshnessInfo {
     const hoursAgo = Math.max(0, Math.floor(diffMs / (1000 * 60 * 60)));
     const daysAgo = Math.floor(hoursAgo / 24);
 
-    if (hoursAgo <= 24) {
+    if (hoursAgo <= 13) {
         const timeStr = hoursAgo === 0 ? "Just now" : `${hoursAgo}h ago`;
         return {
             category: "fresh",
@@ -127,20 +127,30 @@ export function getDeviceFreshness(device: any): FreshnessInfo {
             badgeClass: "bg-emerald-950/60 text-emerald-400 border-emerald-800/60",
             hoursAgo
         };
-    } else if (daysAgo <= 7) {
+    } else if (hoursAgo <= 26) {
         return {
             category: "recent",
-            label: `${daysAgo}d ago`,
+            label: `${hoursAgo}h ago`,
+            subLabel: date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            color: "yellow",
+            dotClass: "bg-yellow-400",
+            badgeClass: "bg-yellow-950/50 text-yellow-300 border-yellow-700/60",
+            hoursAgo
+        };
+    } else if (hoursAgo <= 48) {
+        return {
+            category: "stale",
+            label: `Stale (${hoursAgo}h ago)`,
             subLabel: date.toLocaleDateString(),
-            color: "amber",
-            dotClass: "bg-amber-400",
-            badgeClass: "bg-amber-950/60 text-amber-400 border-amber-800/60",
+            color: "orange",
+            dotClass: "bg-orange-400",
+            badgeClass: "bg-orange-950/55 text-orange-300 border-orange-700/60",
             hoursAgo
         };
     } else {
         return {
-            category: "stale",
-            label: `Stale (${daysAgo}d ago)`,
+            category: "expired",
+            label: `>48h (${daysAgo}d ago)`,
             subLabel: date.toLocaleDateString(),
             color: "slate",
             dotClass: "bg-slate-400",
@@ -148,6 +158,68 @@ export function getDeviceFreshness(device: any): FreshnessInfo {
             hoursAgo
         };
     }
+}
+
+function getContainerFreshnessSummary(devices: any[]) {
+    const total = devices.length;
+    if (total === 0) {
+        return {
+            total: 0,
+            freshCount: 0,
+            pillClass: "bg-slate-800 text-slate-400 border-slate-700",
+            dotClass: "bg-slate-500",
+            tooltip: "No switches in container"
+        };
+    }
+    let fresh = 0, recent = 0, stale = 0, old = 0;
+    for (const d of devices) {
+        const cat = getDeviceFreshness(d).category;
+        if (cat === "fresh") fresh++;
+        else if (cat === "recent") recent++;
+        else if (cat === "stale") stale++;
+        else old++;
+    }
+    const parts: string[] = [];
+    if (fresh > 0) parts.push(`${fresh} fresh (≤13h)`);
+    if (recent > 0) parts.push(`${recent} aging (13–26h)`);
+    if (stale > 0) parts.push(`${stale} stale (26–48h)`);
+    if (old > 0) parts.push(`${old} >48h / uncrawled`);
+    const tooltip = `${total} switches: ${parts.join(", ")}`;
+
+    if (fresh > 0) {
+        return {
+            total,
+            freshCount: fresh,
+            pillClass: "bg-emerald-950/60 text-emerald-300 border-emerald-800/60",
+            dotClass: "bg-emerald-400",
+            tooltip
+        };
+    }
+    if (recent > 0) {
+        return {
+            total,
+            freshCount: 0,
+            pillClass: "bg-yellow-950/50 text-yellow-300 border-yellow-700/60",
+            dotClass: "bg-yellow-400",
+            tooltip
+        };
+    }
+    if (stale > 0) {
+        return {
+            total,
+            freshCount: 0,
+            pillClass: "bg-orange-950/55 text-orange-300 border-orange-700/60",
+            dotClass: "bg-orange-400",
+            tooltip
+        };
+    }
+    return {
+        total,
+        freshCount: 0,
+        pillClass: "bg-slate-800 text-slate-400 border-slate-700",
+        dotClass: "bg-slate-500",
+        tooltip
+    };
 }
 
 type SelectedEntity = 
@@ -193,7 +265,7 @@ export default function SiteInventoryManager({
 
     const [searchQuery, setSearchQuery] = useState("");
     const [roleFilter, setRoleFilter] = useState<string>("ALL");
-    const [freshnessFilter, setFreshnessFilter] = useState<"ALL" | "FRESH" | "RECENT" | "STALE" | "UNCRAWLED" | "FAILED">("ALL");
+    const [freshnessFilter, setFreshnessFilter] = useState<"ALL" | "FRESH" | "RECENT" | "STALE" | "EXPIRED" | "UNCRAWLED" | "FAILED">("ALL");
 
     // Tree expanded states
     const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
@@ -878,6 +950,7 @@ export default function SiteInventoryManager({
             if (freshnessFilter === "FRESH" && freshness.category !== "fresh") return false;
             if (freshnessFilter === "RECENT" && freshness.category !== "recent") return false;
             if (freshnessFilter === "STALE" && freshness.category !== "stale") return false;
+            if (freshnessFilter === "EXPIRED" && freshness.category !== "expired") return false;
             if (freshnessFilter === "UNCRAWLED" && freshness.category !== "uncrawled") return false;
             if (freshnessFilter === "FAILED" && freshness.category !== "failed") return false;
         }
@@ -1104,21 +1177,18 @@ export default function SiteInventoryManager({
                                         </div>
 
                                         <div className="flex items-center gap-1 shrink-0">
-                                            <span 
-                                                className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono border flex items-center gap-1 ${
-                                                    totalDevs === 0 
-                                                        ? "bg-slate-800 text-slate-400 border-slate-700" 
-                                                        : freshCount === totalDevs 
-                                                        ? "bg-emerald-950/60 text-emerald-400 border-emerald-800/60" 
-                                                        : freshCount > 0
-                                                        ? "bg-emerald-950/40 text-emerald-300 border-emerald-800/40" 
-                                                        : "bg-slate-800 text-slate-400 border-slate-700"
-                                                }`}
-                                                title={`${freshCount} fresh (≤24h) of ${totalDevs} total switches`}
-                                            >
-                                                <span className={`w-1.5 h-1.5 rounded-full ${freshCount > 0 ? "bg-emerald-400" : "bg-slate-500"}`} />
-                                                <span>{freshCount}/{totalDevs}</span>
-                                            </span>
+                                            {(() => {
+                                                const summary = getContainerFreshnessSummary(siteEntry.allDevices);
+                                                return (
+                                                    <span
+                                                        className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono border flex items-center gap-1 ${summary.pillClass}`}
+                                                        title={summary.tooltip}
+                                                    >
+                                                        <span className={`w-1.5 h-1.5 rounded-full ${summary.dotClass}`} />
+                                                        <span>{summary.total}</span>
+                                                    </span>
+                                                );
+                                            })()}
                                             <button
                                                 type="button"
                                                 title={`Crawl site ${siteEntry.siteCode}`}
@@ -1235,18 +1305,14 @@ export default function SiteInventoryManager({
 
                                                             <div className="flex items-center gap-1 shrink-0">
                                                                 {(() => {
-                                                                    const freshIdfCount = idfDevs.filter((d: any) => getDeviceFreshness(d).category === "fresh").length;
+                                                                    const summary = getContainerFreshnessSummary(idfDevs);
                                                                     return (
-                                                                        <span 
-                                                                            className={`text-[9px] px-1 py-0.2 rounded font-mono flex items-center gap-1 ${
-                                                                                freshIdfCount > 0 
-                                                                                    ? "bg-emerald-950/40 text-emerald-300 border border-emerald-800/40" 
-                                                                                    : "bg-slate-800 text-slate-400 border border-slate-700/60"
-                                                                            }`}
-                                                                            title={`${freshIdfCount} fresh (≤24h) of ${idfDevs.length} total switches`}
+                                                                        <span
+                                                                            className={`text-[9px] px-1.5 py-0.2 rounded font-mono border flex items-center gap-1 ${summary.pillClass}`}
+                                                                            title={summary.tooltip}
                                                                         >
-                                                                            <span className={`w-1 h-1 rounded-full ${freshIdfCount > 0 ? "bg-emerald-400" : "bg-slate-500"}`} />
-                                                                            <span>{freshIdfCount}/{idfDevs.length}</span>
+                                                                            <span className={`w-1 h-1 rounded-full ${summary.dotClass}`} />
+                                                                            <span>{summary.total}</span>
                                                                         </span>
                                                                     );
                                                                 })()}
@@ -1504,9 +1570,10 @@ export default function SiteInventoryManager({
                             className="bg-slate-900 border border-slate-700 rounded-md px-2 py-1 text-[10px] text-slate-300 focus:outline-none focus:border-blue-500 flex-1"
                         >
                             <option value="ALL">All Freshness</option>
-                            <option value="FRESH">🟢 Fresh (≤ 24h)</option>
-                            <option value="RECENT">🟡 Recent (1 - 7d)</option>
-                            <option value="STALE">⚪ Stale (&gt; 7d)</option>
+                            <option value="FRESH">🟢 Fresh (≤ 13h)</option>
+                            <option value="RECENT">🟡 Aging (13 – 26h)</option>
+                            <option value="STALE">🟠 Stale (26 – 48h)</option>
+                            <option value="EXPIRED">⚪ Offline (&gt; 48h)</option>
                             <option value="UNCRAWLED">⚪ Never Crawled</option>
                             <option value="FAILED">🔴 Crawl Errors</option>
                         </select>
@@ -1651,7 +1718,7 @@ export default function SiteInventoryManager({
                                             </div>
                                             <span className="text-[10px] text-slate-400">
                                                 {siteFreshCount > 0 
-                                                    ? `${siteFreshCount} crawled in last 24h • ${activeSite.allDevices.length - siteFreshCount} awaiting crawl` 
+                                                    ? `${siteFreshCount} crawled in last 13h • ${activeSite.allDevices.length - siteFreshCount} older` 
                                                     : "Awaiting crawl validation"
                                                 }
                                             </span>
@@ -2904,7 +2971,7 @@ export default function SiteInventoryManager({
                                             </span>
                                         </div>
                                         <p className="text-xs text-slate-400 mt-0.5 truncate">
-                                            {isRootOrAll ? "All managed network sites" : `Group container · ${totalSwitches} switches · ${freshSwitches} fresh (≤24h)`}
+                                            {isRootOrAll ? "All managed network sites" : `Group container · ${totalSwitches} switches · ${freshSwitches} fresh (≤13h)`}
                                         </p>
                                     </div>
                                 </div>
@@ -2971,7 +3038,7 @@ export default function SiteInventoryManager({
                                         <span className="text-xl font-black text-blue-400 font-mono mt-0.5 block">{totalSwitches}</span>
                                     </div>
                                     <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800/80">
-                                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Fresh (≤24h)</span>
+                                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Fresh (≤13h)</span>
                                         <span className="text-xl font-black text-emerald-400 font-mono mt-0.5 block">
                                             {freshSwitches}
                                             <span className="text-xs text-slate-400 font-normal ml-1">

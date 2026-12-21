@@ -74,7 +74,7 @@ const SITE_COLUMNS: ColumnOption[] = [
     { id: "locationType", label: "Facility / Location Type", defaultChecked: false, getValue: (s) => s.siteLookup?.locationType || "" },
     { id: "idfCount", label: "Total Closets (IDFs)", defaultChecked: true, getValue: (s) => s.idfs.size },
     { id: "switchCount", label: "Total Managed Switches", defaultChecked: true, getValue: (s) => s.allDevices.length },
-    { id: "freshCount", label: "Fresh Switches (≤24h Verified)", defaultChecked: false, getValue: (s) => s.allDevices.filter((d: any) => getDeviceFreshness(d).category === "fresh").length },
+    { id: "freshCount", label: "Fresh Switches (≤13h Verified)", defaultChecked: false, getValue: (s) => s.allDevices.filter((d: any) => getDeviceFreshness(d).category === "fresh").length },
     { id: "notes", label: "Notes / Operational Details", defaultChecked: false, getValue: (s) => s.siteLookup?.notes || "" }
 ];
 
