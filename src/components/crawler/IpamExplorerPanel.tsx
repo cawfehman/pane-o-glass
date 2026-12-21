@@ -87,6 +87,8 @@ export default function IpamExplorerPanel({
     const [totalIpRecords, setTotalIpRecords] = useState(0);
     const [page, setPage] = useState(1);
     const [limit, setLimit] = useState(25);
+    const [subnetPage, setSubnetPage] = useState(1);
+    const [subnetLimit, setSubnetLimit] = useState(25);
     const [copiedText, setCopiedText] = useState<string | null>(null);
 
     // 30-day IP Timeline Drawer + Cross-Platform Entity Enrichment Drawer
@@ -100,6 +102,7 @@ export default function IpamExplorerPanel({
         const t = setTimeout(() => {
             setSearchQuery(searchInput.trim());
             setPage(1);
+            setSubnetPage(1);
         }, 250);
         return () => clearTimeout(t);
     }, [searchInput]);
@@ -164,6 +167,10 @@ export default function IpamExplorerPanel({
     };
 
     const paginatedIps = ipRecords;
+    const paginatedSubnets = useMemo(() => {
+        const start = (subnetPage - 1) * subnetLimit;
+        return subnets.slice(start, start + subnetLimit);
+    }, [subnets, subnetPage, subnetLimit]);
 
     const handleCopy = (val: string) => {
         navigator.clipboard.writeText(val);
@@ -434,7 +441,35 @@ export default function IpamExplorerPanel({
                 <div className="px-4 py-2 bg-rose-950/60 border-b border-rose-800 text-xs text-rose-300">{error}</div>
             )}
 
-            {/* Main Table Area */}
+            {/* Pinned Top Pagination Bar (never scrolls off screen) */}
+            {!loading && subView === "subnets" && subnets.length > 0 && (
+                <div className="shrink-0 px-4 py-2 bg-slate-950/90 border-b border-slate-800/80">
+                    <PaginationControls
+                        totalRecords={subnets.length}
+                        page={subnetPage}
+                        limit={subnetLimit}
+                        limitOptions={[25, 50, 100, 250]}
+                        onPageChange={setSubnetPage}
+                        onLimitChange={(l) => { setSubnetLimit(l); setSubnetPage(1); }}
+                        showLimitSelector={true}
+                    />
+                </div>
+            )}
+            {!loading && subView === "ips" && totalIpRecords > 0 && (
+                <div className="shrink-0 px-4 py-2 bg-slate-950/90 border-b border-slate-800/80">
+                    <PaginationControls
+                        totalRecords={totalIpRecords}
+                        page={page}
+                        limit={limit}
+                        limitOptions={[25, 50, 100, 250]}
+                        onPageChange={setPage}
+                        onLimitChange={(l) => { setLimit(l); setPage(1); }}
+                        showLimitSelector={true}
+                    />
+                </div>
+            )}
+
+            {/* Main Scrollable Table Area (headers stay sticky at top) */}
             <div className="flex-1 min-h-0 overflow-auto custom-scrollbar bg-slate-950/40">
                 {loading ? (
                     <div className="h-64 flex flex-col items-center justify-center gap-2 text-slate-400 text-xs">
@@ -443,19 +478,19 @@ export default function IpamExplorerPanel({
                     </div>
                 ) : subView === "subnets" ? (
                     <table className="w-full text-left border-collapse text-xs">
-                        <thead className="sticky top-0 z-10 bg-slate-950/95 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
+                        <thead className="sticky top-0 z-10 bg-slate-950 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800 shadow-sm">
                             <tr>
-                                <th className="py-2.5 px-4">Subnet (CIDR)</th>
-                                <th className="py-2.5 px-3">VLAN / SVI</th>
-                                <th className="py-2.5 px-3">Description</th>
-                                <th className="py-2.5 px-3">Gateway Switch</th>
-                                <th className="py-2.5 px-3">Site</th>
-                                <th className="py-2.5 px-3 text-right">Active / Seen / Cap</th>
-                                <th className="py-2.5 px-4 w-40">Utilization</th>
+                                <th className="py-2.5 px-4 bg-slate-950">Subnet (CIDR)</th>
+                                <th className="py-2.5 px-3 bg-slate-950">VLAN / SVI</th>
+                                <th className="py-2.5 px-3 bg-slate-950">Description</th>
+                                <th className="py-2.5 px-3 bg-slate-950">Gateway Switch</th>
+                                <th className="py-2.5 px-3 bg-slate-950">Site</th>
+                                <th className="py-2.5 px-3 text-right bg-slate-950">Active / Seen / Cap</th>
+                                <th className="py-2.5 px-4 w-40 bg-slate-950">Utilization</th>
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800/70 font-mono">
-                            {subnets.map((s) => (
+                            {paginatedSubnets.map((s) => (
                                 <tr
                                     key={s.cidr}
                                     onClick={() => {
@@ -500,32 +535,18 @@ export default function IpamExplorerPanel({
                         </tbody>
                     </table>
                 ) : (
-                    <>
-                        {totalIpRecords > 0 && (
-                            <div className="px-4 py-2 bg-slate-950/70 border-b border-slate-800/80">
-                                <PaginationControls
-                                    totalRecords={totalIpRecords}
-                                    page={page}
-                                    limit={limit}
-                                    limitOptions={[25, 50, 100]}
-                                    onPageChange={setPage}
-                                    onLimitChange={(l) => { setLimit(l); setPage(1); }}
-                                    showLimitSelector={true}
-                                />
-                            </div>
-                        )}
-                        <table className="w-full text-left border-collapse text-xs">
-                            <thead className="sticky top-0 z-10 bg-slate-950/95 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
-                                <tr>
-                                    <th className="py-2.5 px-4">IP Address</th>
-                                    <th className="py-2.5 px-3">MAC Address</th>
-                                    <th className="py-2.5 px-3">Switch &amp; Port / SVI</th>
-                                    <th className="py-2.5 px-3">Subnet / VLAN</th>
-                                    <th className="py-2.5 px-3">Site / Closet</th>
-                                    <th className="py-2.5 px-3">Last Seen</th>
-                                    <th className="py-2.5 px-4 text-right">Actions</th>
-                                </tr>
-                            </thead>
+                    <table className="w-full text-left border-collapse text-xs">
+                        <thead className="sticky top-0 z-10 bg-slate-950 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800 shadow-sm">
+                            <tr>
+                                <th className="py-2.5 px-4 bg-slate-950">IP Address</th>
+                                <th className="py-2.5 px-3 bg-slate-950">MAC Address</th>
+                                <th className="py-2.5 px-3 bg-slate-950">Switch &amp; Port / SVI</th>
+                                <th className="py-2.5 px-3 bg-slate-950">Subnet / VLAN</th>
+                                <th className="py-2.5 px-3 bg-slate-950">Site / Closet</th>
+                                <th className="py-2.5 px-3 bg-slate-950">Last Seen</th>
+                                <th className="py-2.5 px-4 text-right bg-slate-950">Actions</th>
+                            </tr>
+                        </thead>
                             <tbody className="divide-y divide-slate-800/70 font-mono">
                                 {paginatedIps.map((r) => (
                                     <tr key={`${r.ipAddress}-${r.macAddress || "x"}`} className="hover:bg-slate-900/60 transition">
@@ -617,9 +638,36 @@ export default function IpamExplorerPanel({
                                 ))}
                             </tbody>
                         </table>
-                    </>
                 )}
             </div>
+
+            {/* Pinned Bottom Pagination Bar */}
+            {!loading && subView === "subnets" && subnets.length > 0 && (
+                <div className="shrink-0 px-4 py-2 bg-slate-950/90 border-t border-slate-800/80">
+                    <PaginationControls
+                        totalRecords={subnets.length}
+                        page={subnetPage}
+                        limit={subnetLimit}
+                        limitOptions={[25, 50, 100, 250]}
+                        onPageChange={setSubnetPage}
+                        onLimitChange={(l) => { setSubnetLimit(l); setSubnetPage(1); }}
+                        showLimitSelector={true}
+                    />
+                </div>
+            )}
+            {!loading && subView === "ips" && totalIpRecords > 0 && (
+                <div className="shrink-0 px-4 py-2 bg-slate-950/90 border-t border-slate-800/80">
+                    <PaginationControls
+                        totalRecords={totalIpRecords}
+                        page={page}
+                        limit={limit}
+                        limitOptions={[25, 50, 100, 250]}
+                        onPageChange={setPage}
+                        onLimitChange={(l) => { setLimit(l); setPage(1); }}
+                        showLimitSelector={true}
+                    />
+                </div>
+            )}
 
             {/* 30-Day IP Sighting Timeline Drawer */}
             {timelineIp && (

@@ -782,6 +782,19 @@ export default function WirelessMonitorPage() {
                             </tbody>
                         </table>
                         </div>
+                        {activeApList.length > 0 && (
+                            <div className="px-4 py-2 bg-slate-950/80 border-t border-slate-800">
+                                <PaginationControls
+                                    totalRecords={activeApList.length}
+                                    page={apPage}
+                                    limit={apLimit}
+                                    limitOptions={[25, 50, 100, 250]}
+                                    onPageChange={setApPage}
+                                    onLimitChange={(l) => { setApLimit(l); setApPage(1); }}
+                                    showLimitSelector={true}
+                                />
+                            </div>
+                        )}
                     </>
                 ) : (
                     <>
@@ -895,6 +908,19 @@ export default function WirelessMonitorPage() {
                                 </tbody>
                             </table>
                         </div>
+                        {totalClients > 0 && (
+                            <div className="px-4 py-2 bg-slate-950/80 border-t border-slate-800">
+                                <PaginationControls
+                                    totalRecords={totalClients}
+                                    page={page}
+                                    limit={limit}
+                                    limitOptions={[25, 50, 100, 250]}
+                                    onPageChange={setPage}
+                                    onLimitChange={(l) => { setLimit(l); setPage(1); }}
+                                    showLimitSelector={true}
+                                />
+                            </div>
+                        )}
                     </>
                 )}
             </div>
