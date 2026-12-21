@@ -64,6 +64,48 @@ def parse_site_info(hostname: str, pattern: Optional[str] = None) -> Optional[Si
     if len(short_host) < 3:
         return None
 
+    # CRMC underscore naming convention:
+    #   <IDF>[_<SubLabel>]_<MODEL>[_<8|12|24|48>][_<ITER>]
+    #   e.g. 2E_2960X_48_01, Cath_3560G_48_01, HIM_Phone_2960x_24_01, PV_2960X_48, LAB_2960X_3
+    crmc_underscore = re.match(
+        r"^([A-Za-z0-9]{1,8})(?:_[A-Za-z]+)?_(2960[A-Za-z]*|3560[A-Za-z]*|3750[A-Za-z]*|3850[A-Za-z]*|9[23456]\d{2}[A-Za-z]*|4500[A-Za-z]*|6500[A-Za-z]*)(?:_(?:8|12|24|48))?(?:_(\d+))?$",
+        short_host,
+        re.IGNORECASE,
+    )
+    if crmc_underscore:
+        return SiteInfo(
+            site="CRM",
+            idf=crmc_underscore.group(1).lower(),
+            role_code=crmc_underscore.group(2).lower(),
+            iterator=crmc_underscore.group(3) or "1",
+            raw_hostname=short_host,
+        )
+
+    # CRMC dash-prefixed switches:
+    #   CRMC-CORE-9400-DC, CRMC-SS01-DC, CRMC-EEC-3560G-1
+    crmc_dash_dc = re.match(r"^CRMC-(?:CORE-\d+-|SS\d+-)([A-Za-z0-9]+)$", short_host, re.IGNORECASE)
+    if crmc_dash_dc:
+        return SiteInfo(
+            site="CRM",
+            idf=crmc_dash_dc.group(1).lower(),
+            role_code="core" if "core" in short_host.lower() else "sw",
+            iterator=None,
+            raw_hostname=short_host,
+        )
+    crmc_dash_idf = re.match(
+        r"^CRMC-([A-Za-z0-9]+)-(2960[A-Za-z]*|3560[A-Za-z]*|3750[A-Za-z]*|3850[A-Za-z]*|9[23456]\d{2}[A-Za-z]*|4500[A-Za-z]*)(?:-(\d+))?$",
+        short_host,
+        re.IGNORECASE,
+    )
+    if crmc_dash_idf:
+        return SiteInfo(
+            site="CRM",
+            idf=crmc_dash_idf.group(1).lower(),
+            role_code=crmc_dash_idf.group(2).lower(),
+            iterator=crmc_dash_idf.group(3) or "1",
+            raw_hostname=short_host,
+        )
+
     site = short_host[:3].upper()
     idf = "mdf"
     role_code = None

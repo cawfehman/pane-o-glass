@@ -104,6 +104,35 @@ export function getCanonicalHostname(hostname: string): string {
 
 export function parseDeviceSiteAndIdf(hostname: string, devSite?: string | null, devIdf?: string | null) {
     const shortHost = getCanonicalHostname(hostname);
+
+    // CRMC underscore naming convention: <IDF>[_<SubLabel>]_<MODEL>[_<8|12|24|48>][_<ITER>]
+    const crmcUnderscore = shortHost.match(
+        /^([A-Za-z0-9]{1,8})(?:_[A-Za-z]+)?_(2960[A-Za-z]*|3560[A-Za-z]*|3750[A-Za-z]*|3850[A-Za-z]*|9[23456]\d{2}[A-Za-z]*|4500[A-Za-z]*|6500[A-Za-z]*)(?:_(?:8|12|24|48))?(?:_(\d+))?$/i
+    );
+    if (crmcUnderscore) {
+        const cleanDevSite = devSite && !/_/.test(devSite) ? devSite.toUpperCase() : "CRM";
+        const cleanDevIdf = devIdf && devIdf.toUpperCase() !== "MDF" ? devIdf.toUpperCase() : crmcUnderscore[1].toUpperCase();
+        return { site: cleanDevSite, idf: cleanDevIdf, shortHost };
+    }
+
+    // CRMC dash-prefixed switches: CRMC-CORE-9400-DC, CRMC-SS01-DC, CRMC-EEC-3560G-1
+    const crmcDashDc = shortHost.match(/^CRMC-(?:CORE-\d+-|SS\d+-)([A-Za-z0-9]+)$/i);
+    if (crmcDashDc) {
+        return {
+            site: (devSite || "CRM").toUpperCase(),
+            idf: (devIdf && devIdf.toUpperCase() !== "MDF" ? devIdf : crmcDashDc[1]).toUpperCase(),
+            shortHost
+        };
+    }
+    const crmcDashIdf = shortHost.match(/^CRMC-([A-Za-z0-9]+)-(?:2960|3560|3750|3850|9\d{3}|4500)/i);
+    if (crmcDashIdf) {
+        return {
+            site: (devSite || "CRM").toUpperCase(),
+            idf: (devIdf && devIdf.toUpperCase() !== "MDF" ? devIdf : crmcDashIdf[1]).toUpperCase(),
+            shortHost
+        };
+    }
+
     let site = (devSite || (shortHost.length >= 3 ? shortHost.slice(0, 3) : "UNK")).toUpperCase();
     let idf = "MDF";
     if (devIdf) {
