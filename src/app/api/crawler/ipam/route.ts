@@ -14,6 +14,31 @@ function usableHostsForCidr(cidr: string): number {
     return Math.max(Math.pow(2, 32 - bits) - 2, 1);
 }
 
+function formatRouteDescription(desc?: string | null, gwIntf?: string | null, gwSwitch?: string | null): string | null {
+    if (!desc) return null;
+    const m = desc.match(/^Learned via\s+([A-Z0-9* ]+?)\s+route$/i);
+    if (!m) return desc;
+    const code = m[1].trim().toUpperCase();
+    const map: Record<string, string> = {
+        "C": "Directly Connected",
+        "L": "Local Interface",
+        "S": "Static Route",
+        "S*": "Static Default Route",
+        "D": "EIGRP Internal",
+        "D EX": "EIGRP External",
+        "O": "OSPF Intra-Area",
+        "O IA": "OSPF Inter-Area",
+        "O E1": "OSPF External (E1)",
+        "O E2": "OSPF External (E2)",
+        "B": "BGP",
+        "R": "RIP"
+    };
+    const label = map[code] || `Routing Protocol (${code})`;
+    const intf = gwIntf && gwIntf !== "Route" ? ` (${gwIntf})` : "";
+    const sw = gwSwitch ? ` on ${gwSwitch}` : "";
+    return `${label}${intf}${sw}`;
+}
+
 export async function GET(request: NextRequest) {
     try {
         const session = await auth();
@@ -35,6 +60,12 @@ export async function GET(request: NextRequest) {
         const limit = Math.min(500, Math.max(10, parseInt(searchParams.get("limit") || "25", 10) || 25));
         const sortBy = (searchParams.get("sortBy") || "").trim();
         const sortDir = (searchParams.get("sortDir") || "desc").toLowerCase() === "asc" ? 1 : -1;
+        // Per-column filters for IP / MAC Sightings
+        const colIp = (searchParams.get("colIp") || "").trim().toLowerCase();
+        const colMac = (searchParams.get("colMac") || "").trim().toLowerCase();
+        const colSwitch = (searchParams.get("colSwitch") || "").trim().toLowerCase();
+        const colSubnet = (searchParams.get("colSubnet") || "").trim().toLowerCase();
+        const colSite = (searchParams.get("colSite") || "").trim().toLowerCase();
 
         // Ensure 30-day backfill has run once transparently
         try {
@@ -341,7 +372,7 @@ export async function GET(request: NextRequest) {
             return {
                 cidr: s.cidr,
                 vlanId: s.vlanId,
-                description: s.description,
+                description: formatRouteDescription(s.description, s.gatewayInterface, s.gatewaySwitch),
                 gatewaySwitch: s.gatewaySwitch,
                 gatewayInterface: s.gatewayInterface,
                 site: s.site || "UNK",
@@ -404,6 +435,34 @@ export async function GET(request: NextRequest) {
             } else {
                 ipRecords = ipRecords.filter(r => r.recordType === recordTypeParam);
             }
+        }
+
+        if (colIp) ipRecords = ipRecords.filter(r => r.ipAddress.toLowerCase().includes(colIp));
+        if (colMac) {
+            const cleanM = colMac.replace(/[^a-f0-9]/g, "");
+            ipRecords = ipRecords.filter(r =>
+                (r.macAddress || "").toLowerCase().includes(colMac) ||
+                (cleanM.length >= 2 && (r.macAddress || "").replace(/:/g, "").includes(cleanM))
+            );
+        }
+        if (colSwitch) {
+            ipRecords = ipRecords.filter(r =>
+                (r.accessSwitch || "").toLowerCase().includes(colSwitch) ||
+                (r.accessPort || "").toLowerCase().includes(colSwitch) ||
+                (r.gatewaySwitch || "").toLowerCase().includes(colSwitch)
+            );
+        }
+        if (colSubnet) {
+            ipRecords = ipRecords.filter(r =>
+                (r.subnetCidr || "").toLowerCase().includes(colSubnet) ||
+                (r.vlanId || "").toLowerCase().includes(colSubnet)
+            );
+        }
+        if (colSite) {
+            ipRecords = ipRecords.filter(r =>
+                r.site.toLowerCase().includes(colSite) ||
+                r.idf.toLowerCase().includes(colSite)
+            );
         }
 
         if (sortBy) {

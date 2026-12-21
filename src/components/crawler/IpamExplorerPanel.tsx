@@ -91,6 +91,30 @@ export default function IpamExplorerPanel({
     const [subnetLimit, setSubnetLimit] = useState(25);
     const [subnetSort, setSubnetSort] = useState<{ key: string; dir: "asc" | "desc" }>({ key: "seenWindowCount", dir: "desc" });
     const [ipSort, setIpSort] = useState<{ key: string; dir: "asc" | "desc" }>({ key: "lastSeen", dir: "desc" });
+    const [showColFilters, setShowColFilters] = useState(false);
+    const [subnetColFilters, setSubnetColFilters] = useState({ cidr: "", vlan: "", description: "", gateway: "", site: "" });
+    const [ipColInputs, setIpColInputs] = useState({ ip: "", mac: "", sw: "", subnet: "", site: "" });
+    const [ipColFilters, setIpColFilters] = useState({ ip: "", mac: "", sw: "", subnet: "", site: "" });
+
+    useEffect(() => {
+        const t = setTimeout(() => {
+            setIpColFilters(ipColInputs);
+            setPage(1);
+        }, 250);
+        return () => clearTimeout(t);
+    }, [ipColInputs]);
+
+    const activeColFilterCount =
+        Object.values(subnetColFilters).filter(v => v.trim()).length +
+        Object.values(ipColInputs).filter(v => v.trim()).length;
+
+    const clearColFilters = () => {
+        setSubnetColFilters({ cidr: "", vlan: "", description: "", gateway: "", site: "" });
+        setIpColInputs({ ip: "", mac: "", sw: "", subnet: "", site: "" });
+        setIpColFilters({ ip: "", mac: "", sw: "", subnet: "", site: "" });
+        setPage(1);
+        setSubnetPage(1);
+    };
 
     const toggleSubnetSort = (key: string) => {
         setSubnetSort(prev => prev.key === key ? { key, dir: prev.dir === "asc" ? "desc" : "asc" } : { key, dir: key === "cidr" || key === "vlan" || key === "description" || key === "gateway" || key === "site" ? "asc" : "desc" });
@@ -127,11 +151,16 @@ export default function IpamExplorerPanel({
         if (selectedSubnet) params.set("subnet", selectedSubnet);
         if (recordTypeFilter && recordTypeFilter !== "ALL") params.set("recordType", recordTypeFilter);
         if (searchQuery) params.set("q", searchQuery);
+        if (ipColFilters.ip.trim()) params.set("colIp", ipColFilters.ip.trim());
+        if (ipColFilters.mac.trim()) params.set("colMac", ipColFilters.mac.trim());
+        if (ipColFilters.sw.trim()) params.set("colSwitch", ipColFilters.sw.trim());
+        if (ipColFilters.subnet.trim()) params.set("colSubnet", ipColFilters.subnet.trim());
+        if (ipColFilters.site.trim()) params.set("colSite", ipColFilters.site.trim());
         if (extra) {
             for (const [k, v] of Object.entries(extra)) params.set(k, v);
         }
         return params;
-    }, [timeWindow, selectedSnapshotId, selectedSubnet, recordTypeFilter, searchQuery]);
+    }, [timeWindow, selectedSnapshotId, selectedSubnet, recordTypeFilter, searchQuery, ipColFilters]);
 
     const fetchIpamData = useCallback(async () => {
         setLoading(true);
@@ -190,8 +219,20 @@ export default function IpamExplorerPanel({
             const p = (cidr || "").split("/")[0].split(".").map(Number);
             return p.length === 4 && p.every(n => !isNaN(n)) ? ((p[0] * 16777216) + (p[1] * 65536) + (p[2] * 256) + p[3]) : 0;
         };
+        const fCidr = subnetColFilters.cidr.trim().toLowerCase();
+        const fVlan = subnetColFilters.vlan.trim().toLowerCase();
+        const fDesc = subnetColFilters.description.trim().toLowerCase();
+        const fGw = subnetColFilters.gateway.trim().toLowerCase();
+        const fSite = subnetColFilters.site.trim().toLowerCase();
         const mul = subnetSort.dir === "asc" ? 1 : -1;
-        return [...subnets].sort((a, b) => {
+        return [...subnets].filter(s => {
+            if (fCidr && !String(s.cidr || "").toLowerCase().includes(fCidr)) return false;
+            if (fVlan && !`${s.vlanId || ""} ${s.gatewayInterface || ""}`.toLowerCase().includes(fVlan)) return false;
+            if (fDesc && !String(s.description || "").toLowerCase().includes(fDesc)) return false;
+            if (fGw && !String(s.gatewaySwitch || "").toLowerCase().includes(fGw)) return false;
+            if (fSite && !String(s.site || "").toLowerCase().includes(fSite)) return false;
+            return true;
+        }).sort((a, b) => {
             let cmp = 0;
             switch (subnetSort.key) {
                 case "cidr": cmp = ipNum(a.cidr) - ipNum(b.cidr); break;
@@ -205,7 +246,7 @@ export default function IpamExplorerPanel({
             }
             return cmp * mul;
         });
-    }, [subnets, subnetSort]);
+    }, [subnets, subnetSort, subnetColFilters]);
     const paginatedSubnets = useMemo(() => {
         const start = (subnetPage - 1) * subnetLimit;
         return sortedSubnets.slice(start, start + subnetLimit);
@@ -447,6 +488,19 @@ export default function IpamExplorerPanel({
                             </div>
                         )}
 
+                        <button
+                            type="button"
+                            onClick={() => setShowColFilters(v => !v)}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                                showColFilters || activeColFilterCount > 0
+                                    ? "bg-indigo-600 text-white border border-indigo-400"
+                                    : "bg-slate-900 text-slate-300 hover:text-white border border-slate-800"
+                            }`}
+                            title="Toggle per-column inline filter inputs"
+                        >
+                            Column Filters{activeColFilterCount > 0 ? ` (${activeColFilterCount})` : ""}
+                        </button>
+
                         {selectedSubnet && (
                             <span className="px-2.5 py-1 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-700 text-xs font-mono flex items-center gap-1.5">
                                 Subnet: {selectedSubnet}
@@ -481,10 +535,10 @@ export default function IpamExplorerPanel({
             )}
 
             {/* Pinned Top Pagination Bar (never scrolls off screen) */}
-            {!loading && subView === "subnets" && subnets.length > 0 && (
+            {!loading && subView === "subnets" && sortedSubnets.length > 0 && (
                 <div className="shrink-0 px-4 py-2 bg-slate-950/90 border-b border-slate-800/80">
                     <PaginationControls
-                        totalRecords={subnets.length}
+                        totalRecords={sortedSubnets.length}
                         page={subnetPage}
                         limit={subnetLimit}
                         limitOptions={[25, 50, 100, 250]}
@@ -527,6 +581,20 @@ export default function IpamExplorerPanel({
                                 <th onClick={() => toggleSubnetSort("seenWindowCount")} className="py-2.5 px-3 text-right bg-slate-950 cursor-pointer hover:text-white select-none">Active / Seen / Cap<span className="text-cyan-400">{sortArrow(subnetSort, "seenWindowCount")}</span></th>
                                 <th onClick={() => toggleSubnetSort("utilPct")} className="py-2.5 px-4 w-40 bg-slate-950 cursor-pointer hover:text-white select-none">Utilization<span className="text-cyan-400">{sortArrow(subnetSort, "utilPct")}</span></th>
                             </tr>
+                            {showColFilters && (
+                                <tr className="bg-slate-900/95 border-t border-slate-800/80">
+                                    <th className="py-1.5 px-3 bg-slate-900"><input type="text" value={subnetColFilters.cidr} onChange={(e) => { setSubnetColFilters(f => ({ ...f, cidr: e.target.value })); setSubnetPage(1); }} placeholder="Filter CIDR..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-cyan-500" /></th>
+                                    <th className="py-1.5 px-2 bg-slate-900"><input type="text" value={subnetColFilters.vlan} onChange={(e) => { setSubnetColFilters(f => ({ ...f, vlan: e.target.value })); setSubnetPage(1); }} placeholder="VLAN/SVI..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-cyan-500" /></th>
+                                    <th className="py-1.5 px-2 bg-slate-900"><input type="text" value={subnetColFilters.description} onChange={(e) => { setSubnetColFilters(f => ({ ...f, description: e.target.value })); setSubnetPage(1); }} placeholder="Description..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-cyan-500" /></th>
+                                    <th className="py-1.5 px-2 bg-slate-900"><input type="text" value={subnetColFilters.gateway} onChange={(e) => { setSubnetColFilters(f => ({ ...f, gateway: e.target.value })); setSubnetPage(1); }} placeholder="Gateway..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-cyan-500" /></th>
+                                    <th className="py-1.5 px-2 bg-slate-900"><input type="text" value={subnetColFilters.site} onChange={(e) => { setSubnetColFilters(f => ({ ...f, site: e.target.value })); setSubnetPage(1); }} placeholder="Site..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-cyan-500" /></th>
+                                    <th colSpan={2} className="py-1.5 px-3 text-right bg-slate-900">
+                                        {activeColFilterCount > 0 && (
+                                            <button type="button" onClick={clearColFilters} className="text-[10px] text-rose-400 hover:underline font-semibold cursor-pointer">Clear Filters</button>
+                                        )}
+                                    </th>
+                                </tr>
+                            )}
                         </thead>
                         <tbody className="divide-y divide-slate-800/70 font-mono">
                             {paginatedSubnets.map((s) => (
@@ -585,6 +653,20 @@ export default function IpamExplorerPanel({
                                 <th onClick={() => toggleIpSort("lastSeen")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">Last Seen<span className="text-cyan-400">{sortArrow(ipSort, "lastSeen")}</span></th>
                                 <th className="py-2.5 px-4 text-right bg-slate-950">Actions</th>
                             </tr>
+                            {showColFilters && (
+                                <tr className="bg-slate-900/95 border-t border-slate-800/80">
+                                    <th className="py-1.5 px-3 bg-slate-900"><input type="text" value={ipColInputs.ip} onChange={(e) => setIpColInputs(f => ({ ...f, ip: e.target.value }))} placeholder="Filter IP..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-cyan-500" /></th>
+                                    <th className="py-1.5 px-2 bg-slate-900"><input type="text" value={ipColInputs.mac} onChange={(e) => setIpColInputs(f => ({ ...f, mac: e.target.value }))} placeholder="Filter MAC..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-cyan-500" /></th>
+                                    <th className="py-1.5 px-2 bg-slate-900"><input type="text" value={ipColInputs.sw} onChange={(e) => setIpColInputs(f => ({ ...f, sw: e.target.value }))} placeholder="Switch/Port/AP..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-cyan-500" /></th>
+                                    <th className="py-1.5 px-2 bg-slate-900"><input type="text" value={ipColInputs.subnet} onChange={(e) => setIpColInputs(f => ({ ...f, subnet: e.target.value }))} placeholder="Subnet/VLAN..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-cyan-500" /></th>
+                                    <th className="py-1.5 px-2 bg-slate-900"><input type="text" value={ipColInputs.site} onChange={(e) => setIpColInputs(f => ({ ...f, site: e.target.value }))} placeholder="Site/IDF..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-cyan-500" /></th>
+                                    <th colSpan={2} className="py-1.5 px-3 text-right bg-slate-900">
+                                        {activeColFilterCount > 0 && (
+                                            <button type="button" onClick={clearColFilters} className="text-[10px] text-rose-400 hover:underline font-semibold cursor-pointer">Clear Filters</button>
+                                        )}
+                                    </th>
+                                </tr>
+                            )}
                         </thead>
                             <tbody className="divide-y divide-slate-800/70 font-mono">
                                 {paginatedIps.map((r) => (
@@ -681,10 +763,10 @@ export default function IpamExplorerPanel({
             </div>
 
             {/* Pinned Bottom Pagination Bar */}
-            {!loading && subView === "subnets" && subnets.length > 0 && (
+            {!loading && subView === "subnets" && sortedSubnets.length > 0 && (
                 <div className="shrink-0 px-4 py-2 bg-slate-950/90 border-t border-slate-800/80">
                     <PaginationControls
-                        totalRecords={subnets.length}
+                        totalRecords={sortedSubnets.length}
                         page={subnetPage}
                         limit={subnetLimit}
                         limitOptions={[25, 50, 100, 250]}

@@ -86,6 +86,12 @@ export async function GET(request: NextRequest) {
         const limit = Math.min(500, Math.max(10, parseInt(searchParams.get("limit") || "25", 10) || 25));
         const sortBy = (searchParams.get("sortBy") || "").trim();
         const sortDir = (searchParams.get("sortDir") || "desc").toLowerCase() === "asc" ? 1 : -1;
+        // Per-column filters for Wireless Clients
+        const colClient = (searchParams.get("colClient") || "").trim().toLowerCase();
+        const colAp = (searchParams.get("colAp") || "").trim().toLowerCase();
+        const colSsid = (searchParams.get("colSsid") || "").trim().toLowerCase();
+        const colSite = (searchParams.get("colSite") || "").trim().toLowerCase();
+        const colCtrl = (searchParams.get("colCtrl") || "").trim().toLowerCase();
 
         const now = Date.now();
         const sevenDaysAgo = new Date(now - 7 * 24 * 60 * 60 * 1000);
@@ -452,6 +458,34 @@ export async function GET(request: NextRequest) {
                 goneDarkApsCount: vendorAcc.meraki.goneDarkAps
             }
         };
+
+        if (colClient) {
+            const cleanM = colClient.replace(/[^a-f0-9]/g, "");
+            clients = clients.filter(c =>
+                c.ipAddress.toLowerCase().includes(colClient) ||
+                c.macAddress.toLowerCase().includes(colClient) ||
+                (cleanM.length >= 2 && c.macAddress.replace(/:/g, "").includes(cleanM))
+            );
+        }
+        if (colAp) clients = clients.filter(c => c.apName.toLowerCase().includes(colAp));
+        if (colSsid) {
+            clients = clients.filter(c =>
+                c.ssid.toLowerCase().includes(colSsid) ||
+                c.vlan.toLowerCase().includes(colSsid)
+            );
+        }
+        if (colSite) {
+            clients = clients.filter(c =>
+                c.site.toLowerCase().includes(colSite) ||
+                c.idf.toLowerCase().includes(colSite)
+            );
+        }
+        if (colCtrl) {
+            clients = clients.filter(c =>
+                c.controller.toLowerCase().includes(colCtrl) ||
+                c.vendor.toLowerCase().includes(colCtrl)
+            );
+        }
 
         if (sortBy) {
             const ipNum = (ip: string) => {

@@ -184,15 +184,39 @@ export function buildSnapshotSubnetCatalog(devices: any[]): {
             seenRouteCidrs.add(net.cidr);
 
             const outIntf = String(rt?.outgoing_interface || rt?.interface || rt?.exit_interface || "").trim();
+            const nextHop = String(rt?.next_hop || "").trim();
+            const protoRaw = String(rt?.protocol || "").trim().toUpperCase();
+            const protoLabels: Record<string, string> = {
+                "C": "Directly Connected",
+                "L": "Local Interface",
+                "S": "Static Route",
+                "S*": "Static Default Route",
+                "D": "EIGRP Internal",
+                "D EX": "EIGRP External",
+                "D*EX": "EIGRP External Candidate",
+                "O": "OSPF Intra-Area",
+                "O IA": "OSPF Inter-Area",
+                "O E1": "OSPF External (E1)",
+                "O E2": "OSPF External (E2)",
+                "O N1": "OSPF NSSA (N1)",
+                "O N2": "OSPF NSSA (N2)",
+                "B": "BGP",
+                "R": "RIP",
+                "I": "IS-IS"
+            };
+            const protoLabel = protoLabels[protoRaw] || (protoRaw ? `Routing Protocol (${protoRaw})` : "Routed Subnet");
+            const viaPart = nextHop && protoRaw !== "C" && protoRaw !== "L" ? ` via ${nextHop}` : "";
+            const intfPart = outIntf ? ` (${outIntf})` : "";
+            const desc = `${protoLabel}${viaPart}${intfPart}`;
             subnets.push({
                 cidr: net.cidr,
                 networkLong: net.networkLong,
                 maskBits: net.maskBits,
-                gatewayIp: String(rt?.next_hop || "").trim() || longToIp(net.networkLong),
+                gatewayIp: nextHop || longToIp(net.networkLong),
                 gatewaySwitch: host,
                 gatewayInterface: outIntf || "Route",
                 vlanId: extractVlanId(outIntf),
-                description: rt?.protocol ? `Learned via ${rt.protocol} route` : null,
+                description: desc,
                 site,
                 idf
             });

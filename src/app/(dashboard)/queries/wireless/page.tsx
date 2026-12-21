@@ -122,6 +122,20 @@ export default function WirelessMonitorPage() {
     const [apLimit, setApLimit] = useState(25);
     const [apSort, setApSort] = useState<{ key: string; dir: "asc" | "desc" }>({ key: "activeClients", dir: "desc" });
     const [clientSort, setClientSort] = useState<{ key: string; dir: "asc" | "desc" }>({ key: "lastSeen", dir: "desc" });
+    const [showColFilters, setShowColFilters] = useState(false);
+    // Per-column filters for AP tables (client-side across all 2,000+ APs)
+    const [apColFilters, setApColFilters] = useState({ apName: "", upstream: "", site: "", controller: "", ssid: "" });
+    // Per-column filters for Wireless Clients (debounced -> server-side across all 11,700+ clients)
+    const [clColInputs, setClColInputs] = useState({ client: "", ap: "", ssid: "", site: "", ctrl: "" });
+    const [clColFilters, setClColFilters] = useState({ client: "", ap: "", ssid: "", site: "", ctrl: "" });
+
+    useEffect(() => {
+        const t = setTimeout(() => {
+            setClColFilters(clColInputs);
+            setPage(1);
+        }, 250);
+        return () => clearTimeout(t);
+    }, [clColInputs]);
 
     const toggleApSort = (key: string) => {
         setApSort(prev => prev.key === key ? { key, dir: prev.dir === "asc" ? "desc" : "asc" } : { key, dir: key === "apName" || key === "upstream" || key === "site" || key === "controller" ? "asc" : "desc" });
@@ -171,11 +185,16 @@ export default function WirelessMonitorPage() {
         if (apFilter) params.set("ap", apFilter);
         if (weakOnly) params.set("weakOnly", "1");
         if (searchQuery) params.set("q", searchQuery);
+        if (clColFilters.client.trim()) params.set("colClient", clColFilters.client.trim());
+        if (clColFilters.ap.trim()) params.set("colAp", clColFilters.ap.trim());
+        if (clColFilters.ssid.trim()) params.set("colSsid", clColFilters.ssid.trim());
+        if (clColFilters.site.trim()) params.set("colSite", clColFilters.site.trim());
+        if (clColFilters.ctrl.trim()) params.set("colCtrl", clColFilters.ctrl.trim());
         if (extra) {
             for (const [k, v] of Object.entries(extra)) params.set(k, v);
         }
         return params;
-    }, [windowParam, controllerFilter, ssidFilter, siteFilter, apFilter, weakOnly, searchQuery]);
+    }, [windowParam, controllerFilter, ssidFilter, siteFilter, apFilter, weakOnly, searchQuery, clColFilters]);
 
     const fetchTelemetry = useCallback(async () => {
         setLoading(true);
@@ -225,7 +244,19 @@ export default function WirelessMonitorPage() {
     const paginatedClients = clients;
 
     const activeApList = useMemo(() => {
-        const list = [...(activeTab === "dark" ? (data?.goneDarkAps || []) : (data?.busiestAps || []))];
+        const fAp = apColFilters.apName.trim().toLowerCase();
+        const fUp = apColFilters.upstream.trim().toLowerCase();
+        const fSite = apColFilters.site.trim().toLowerCase();
+        const fCtrl = apColFilters.controller.trim().toLowerCase();
+        const fSsid = apColFilters.ssid.trim().toLowerCase();
+        const list = [...(activeTab === "dark" ? (data?.goneDarkAps || []) : (data?.busiestAps || []))].filter((a: any) => {
+            if (fAp && !String(a.apName || "").toLowerCase().includes(fAp)) return false;
+            if (fUp && !`${a.upstreamSwitch?.switchHostname || ""} ${a.upstreamSwitch?.switchPort || ""}`.toLowerCase().includes(fUp)) return false;
+            if (fSite && !`${a.site || ""} ${a.idf || ""}`.toLowerCase().includes(fSite)) return false;
+            if (fCtrl && !`${a.controller || ""} ${a.vendor || ""}`.toLowerCase().includes(fCtrl)) return false;
+            if (fSsid && !(a.ssids || []).some((s: string) => s.toLowerCase().includes(fSsid))) return false;
+            return true;
+        });
         const mul = apSort.dir === "asc" ? 1 : -1;
         list.sort((a: any, b: any) => {
             let cmp = 0;
@@ -244,7 +275,7 @@ export default function WirelessMonitorPage() {
             return cmp * mul;
         });
         return list;
-    }, [activeTab, data?.goneDarkAps, data?.busiestAps, apSort]);
+    }, [activeTab, data?.goneDarkAps, data?.busiestAps, apSort, apColFilters]);
     const paginatedAps = useMemo(() => {
         const start = (apPage - 1) * apLimit;
         return activeApList.slice(start, start + apLimit);
@@ -258,9 +289,16 @@ export default function WirelessMonitorPage() {
         setWeakOnly(false);
         setSearchInput("");
         setSearchQuery("");
+        setApColFilters({ apName: "", upstream: "", site: "", controller: "", ssid: "" });
+        setClColInputs({ client: "", ap: "", ssid: "", site: "", ctrl: "" });
+        setClColFilters({ client: "", ap: "", ssid: "", site: "", ctrl: "" });
         setPage(1);
         setApPage(1);
     };
+
+    const activeColFilterCount =
+        Object.values(apColFilters).filter(v => v.trim()).length +
+        Object.values(clColInputs).filter(v => v.trim()).length;
 
     const summary = data?.summary || {
         activeClients: 0,
@@ -645,6 +683,19 @@ export default function WirelessMonitorPage() {
                             <span>Weak Signal ({(data?.summary?.weakSignalCount || 0).toLocaleString()})</span>
                         </button>
 
+                        <button
+                            type="button"
+                            onClick={() => setShowColFilters(v => !v)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+                                showColFilters || activeColFilterCount > 0
+                                    ? "bg-indigo-600 text-white border border-indigo-400"
+                                    : "bg-slate-900 text-slate-300 hover:text-white border border-slate-800"
+                            }`}
+                            title="Toggle per-column inline filter inputs"
+                        >
+                            <span>Column Filters{activeColFilterCount > 0 ? ` (${activeColFilterCount})` : ""}</span>
+                        </button>
+
                         {hasFilters && (
                             <div className="flex items-center gap-1.5 flex-wrap ml-1">
                                 {controllerFilter && (
@@ -734,6 +785,20 @@ export default function WirelessMonitorPage() {
                                         <th onClick={() => toggleApSort("recent7dClients")} className="py-2.5 px-3 text-right bg-slate-950 cursor-pointer hover:text-white select-none">7d Unique<span className="text-sky-400">{sortArrow(apSort, "recent7dClients")}</span></th>
                                         <th onClick={() => toggleApSort("lastSeen")} className="py-2.5 px-4 text-right bg-slate-950 cursor-pointer hover:text-white select-none">Last Seen<span className="text-sky-400">{sortArrow(apSort, "lastSeen")}</span></th>
                                     </tr>
+                                    {showColFilters && (
+                                        <tr className="bg-slate-900/95 border-t border-slate-800/80">
+                                            <th className="py-1.5 px-3 bg-slate-900"><input type="text" value={apColFilters.apName} onChange={(e) => { setApColFilters(f => ({ ...f, apName: e.target.value })); setApPage(1); }} placeholder="Filter AP..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-sky-500" /></th>
+                                            <th className="py-1.5 px-2 bg-slate-900"><input type="text" value={apColFilters.upstream} onChange={(e) => { setApColFilters(f => ({ ...f, upstream: e.target.value })); setApPage(1); }} placeholder="Filter switch/port..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-sky-500" /></th>
+                                            <th className="py-1.5 px-2 bg-slate-900"><input type="text" value={apColFilters.site} onChange={(e) => { setApColFilters(f => ({ ...f, site: e.target.value })); setApPage(1); }} placeholder="Site/IDF..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-sky-500" /></th>
+                                            <th className="py-1.5 px-2 bg-slate-900"><input type="text" value={apColFilters.controller} onChange={(e) => { setApColFilters(f => ({ ...f, controller: e.target.value })); setApPage(1); }} placeholder="Vendor/WLC..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-sky-500" /></th>
+                                            <th className="py-1.5 px-2 bg-slate-900"><input type="text" value={apColFilters.ssid} onChange={(e) => { setApColFilters(f => ({ ...f, ssid: e.target.value })); setApPage(1); }} placeholder="Filter SSID..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-sky-500" /></th>
+                                            <th colSpan={4} className="py-1.5 px-3 text-right bg-slate-900">
+                                                {activeColFilterCount > 0 && (
+                                                    <button type="button" onClick={clearAllFilters} className="text-[10px] text-rose-400 hover:underline font-semibold cursor-pointer">Clear Filters</button>
+                                                )}
+                                            </th>
+                                        </tr>
+                                    )}
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/70 font-mono">
                                     {paginatedAps.length === 0 && (
@@ -858,6 +923,20 @@ export default function WirelessMonitorPage() {
                                         <th onClick={() => toggleClientSort("lastSeen")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">Last Seen<span className="text-sky-400">{sortArrow(clientSort, "lastSeen")}</span></th>
                                         <th onClick={() => toggleClientSort("rssi")} className="py-2.5 px-4 text-right bg-slate-950 cursor-pointer hover:text-white select-none">Live Signal<span className="text-sky-400">{sortArrow(clientSort, "rssi")}</span></th>
                                     </tr>
+                                    {showColFilters && (
+                                        <tr className="bg-slate-900/95 border-t border-slate-800/80">
+                                            <th className="py-1.5 px-3 bg-slate-900"><input type="text" value={clColInputs.client} onChange={(e) => setClColInputs(f => ({ ...f, client: e.target.value }))} placeholder="Filter IP/MAC..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-sky-500" /></th>
+                                            <th className="py-1.5 px-2 bg-slate-900"><input type="text" value={clColInputs.ap} onChange={(e) => setClColInputs(f => ({ ...f, ap: e.target.value }))} placeholder="Filter AP..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-sky-500" /></th>
+                                            <th className="py-1.5 px-2 bg-slate-900"><input type="text" value={clColInputs.ssid} onChange={(e) => setClColInputs(f => ({ ...f, ssid: e.target.value }))} placeholder="SSID/VLAN..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-sky-500" /></th>
+                                            <th className="py-1.5 px-2 bg-slate-900"><input type="text" value={clColInputs.site} onChange={(e) => setClColInputs(f => ({ ...f, site: e.target.value }))} placeholder="Site/IDF..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-sky-500" /></th>
+                                            <th className="py-1.5 px-2 bg-slate-900"><input type="text" value={clColInputs.ctrl} onChange={(e) => setClColInputs(f => ({ ...f, ctrl: e.target.value }))} placeholder="Vendor/WLC..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-sky-500" /></th>
+                                            <th colSpan={2} className="py-1.5 px-3 text-right bg-slate-900">
+                                                {activeColFilterCount > 0 && (
+                                                    <button type="button" onClick={clearAllFilters} className="text-[10px] text-rose-400 hover:underline font-semibold cursor-pointer">Clear Filters</button>
+                                                )}
+                                            </th>
+                                        </tr>
+                                    )}
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/70 font-mono">
                                     {paginatedClients.length === 0 && (
