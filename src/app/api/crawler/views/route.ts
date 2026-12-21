@@ -119,11 +119,14 @@ export async function POST(req: Request) {
                 }
             });
 
-            await logAudit(
-                "TOPOLOGY_VIEW_SAVE",
-                `Saved topology map view "${savedView.name}" (${savedView.isPublic ? "public" : "private"})`,
-                session.user.id
-            ).catch(() => {});
+            const isAutoPersonalLayout = savedView.name.startsWith("Atlas User Layout ");
+            if (!isAutoPersonalLayout) {
+                await logAudit(
+                    "TOPOLOGY_VIEW_SAVE",
+                    `Saved topology map view "${savedView.name}" (${savedView.isPublic ? "public" : "private"})`,
+                    session.user.id
+                ).catch(() => {});
+            }
 
             return NextResponse.json({ success: true, view: savedView });
         } catch (dbErr: any) {
@@ -160,11 +163,13 @@ export async function POST(req: Request) {
                     updatedAt: new Date()
                 }
             });
-            await logAudit(
-                "TOPOLOGY_VIEW_SAVE",
-                `Saved topology map view "${savedView.name}" (${savedView.isPublic ? "public" : "private"})`,
-                session.user.id
-            ).catch(() => {});
+            if (!savedView.name.startsWith("Atlas User Layout ")) {
+                await logAudit(
+                    "TOPOLOGY_VIEW_SAVE",
+                    `Saved topology map view "${savedView.name}" (${savedView.isPublic ? "public" : "private"})`,
+                    session.user.id
+                ).catch(() => {});
+            }
 
             return NextResponse.json({ success: true, view: savedView });
         }
@@ -209,11 +214,13 @@ export async function DELETE(req: Request) {
                 return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
             }
             await prisma.crawlerSavedView.delete({ where: { name } });
-            await logAudit(
-                "TOPOLOGY_VIEW_DELETE",
-                `Reset topology map view "${name}"`,
-                session.user.id
-            ).catch(() => {});
+            if (!name.startsWith("Atlas User Layout ")) {
+                await logAudit(
+                    "TOPOLOGY_VIEW_DELETE",
+                    `Reset topology map view "${name}"`,
+                    session.user.id
+                ).catch(() => {});
+            }
         }
 
         return NextResponse.json({ success: true });
