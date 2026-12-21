@@ -347,19 +347,36 @@ export async function GET(request: NextRequest) {
             };
         });
 
+        const matchesApSearch = (a: any) => {
+            if (!q) return true;
+            return (
+                a.apName.toLowerCase().includes(q) ||
+                a.controller.toLowerCase().includes(q) ||
+                a.site.toLowerCase().includes(q) ||
+                a.idf.toLowerCase().includes(q) ||
+                (a.upstreamSwitch?.switchHostname || "").toLowerCase().includes(q) ||
+                (a.upstreamSwitch?.switchPort || "").toLowerCase().includes(q) ||
+                (a.ssids || []).some((s: string) => s.toLowerCase().includes(q))
+            );
+        };
+
         const busiestAps = [...apsAll]
             .filter(a =>
                 (!controllerFilter || a.controller === controllerFilter) &&
                 (!siteFilter || a.site === siteFilter) &&
-                (!ssidFilter || a.ssids.includes(ssidFilter))
+                (!ssidFilter || a.ssids.includes(ssidFilter)) &&
+                matchesApSearch(a)
             )
-            .sort((a, b) => b.activeClients - a.activeClients || b.recent7dClients - a.recent7dClients)
-            .slice(0, 250);
+            .sort((a, b) => b.activeClients - a.activeClients || b.recent7dClients - a.recent7dClients);
 
         const goneDarkAps = apsAll
-            .filter(a => a.isGoneDark && (!controllerFilter || a.controller === controllerFilter) && (!siteFilter || a.site === siteFilter))
-            .sort((a, b) => b.recent7dClients - a.recent7dClients)
-            .slice(0, 250);
+            .filter(a =>
+                a.isGoneDark &&
+                (!controllerFilter || a.controller === controllerFilter) &&
+                (!siteFilter || a.site === siteFilter) &&
+                matchesApSearch(a)
+            )
+            .sort((a, b) => b.recent7dClients - a.recent7dClients);
 
         let clients = Array.from(clientMap.values()).map(cl => ({
             ipAddress: cl.ipAddress,

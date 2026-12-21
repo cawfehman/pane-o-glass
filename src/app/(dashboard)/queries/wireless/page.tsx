@@ -118,6 +118,8 @@ export default function WirelessMonitorPage() {
     const [data, setData] = useState<any>(null);
     const [page, setPage] = useState(1);
     const [limit, setLimit] = useState(25);
+    const [apPage, setApPage] = useState(1);
+    const [apLimit, setApLimit] = useState(25);
 
     // Live SNMP Signal Probe + 30-Day History Modal
     const [liveProbeMac, setLiveProbeMac] = useState<string | null>(null);
@@ -143,6 +145,7 @@ export default function WirelessMonitorPage() {
         const t = setTimeout(() => {
             setSearchQuery(searchInput.trim());
             setPage(1);
+            setApPage(1);
         }, 250);
         return () => clearTimeout(t);
     }, [searchInput]);
@@ -203,6 +206,15 @@ export default function WirelessMonitorPage() {
     const totalClients: number = data?.totalClients ?? clients.length;
     const paginatedClients = clients;
 
+    const activeApList = useMemo(
+        () => (activeTab === "dark" ? (data?.goneDarkAps || []) : (data?.busiestAps || [])),
+        [activeTab, data?.goneDarkAps, data?.busiestAps]
+    );
+    const paginatedAps = useMemo(() => {
+        const start = (apPage - 1) * apLimit;
+        return activeApList.slice(start, start + apLimit);
+    }, [activeApList, apPage, apLimit]);
+
     const clearAllFilters = () => {
         setControllerFilter(null);
         setSsidFilter(null);
@@ -212,6 +224,7 @@ export default function WirelessMonitorPage() {
         setSearchInput("");
         setSearchQuery("");
         setPage(1);
+        setApPage(1);
     };
 
     const summary = data?.summary || {
@@ -558,21 +571,21 @@ export default function WirelessMonitorPage() {
                     <div className="flex items-center gap-2 flex-wrap">
                         <button
                             type="button"
-                            onClick={() => setActiveTab("aps")}
+                            onClick={() => { setActiveTab("aps"); setApPage(1); }}
                             className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
                                 activeTab === "aps" ? "bg-sky-600 text-white" : "bg-slate-900 text-slate-400 hover:text-white border border-slate-800"
                             }`}
                         >
-                            AP Congestion ({data?.busiestAps?.length || 0})
+                            AP Congestion ({(data?.busiestAps?.length || 0).toLocaleString()})
                         </button>
                         <button
                             type="button"
-                            onClick={() => setActiveTab("dark")}
+                            onClick={() => { setActiveTab("dark"); setApPage(1); }}
                             className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
                                 activeTab === "dark" ? "bg-amber-600 text-white" : "bg-slate-900 text-slate-400 hover:text-white border border-slate-800"
                             }`}
                         >
-                            Gone-Dark AP Watch ({data?.goneDarkAps?.length || 0})
+                            Gone-Dark AP Watch ({(data?.goneDarkAps?.length || 0).toLocaleString()})
                         </button>
                         <button
                             type="button"
@@ -639,8 +652,8 @@ export default function WirelessMonitorPage() {
                         <input
                             type="text"
                             value={searchInput}
-                            onChange={(e) => { setSearchInput(e.target.value); if (activeTab !== "clients") setActiveTab("clients"); }}
-                            placeholder="Search IP, MAC, AP name, SSID, site..."
+                            onChange={(e) => setSearchInput(e.target.value)}
+                            placeholder="Search IP, MAC, AP, switch, SSID, site..."
                             className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-9 pr-7 py-1.5 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-sky-500"
                             style={{ paddingLeft: "2.25rem" }}
                         />
@@ -658,37 +671,51 @@ export default function WirelessMonitorPage() {
                         <span>Loading wireless telemetry...</span>
                     </div>
                 ) : activeTab === "aps" || activeTab === "dark" ? (
-                    <div className="overflow-x-auto">
-                        <table className="w-full text-left border-collapse text-xs">
-                            <thead className="bg-slate-950/90 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
-                                <tr>
-                                    <th className="py-2.5 px-4">Access Point</th>
-                                    <th className="py-2.5 px-3">Upstream Switch / Port</th>
-                                    <th className="py-2.5 px-3">Site / Floor</th>
-                                    <th className="py-2.5 px-3">Controller</th>
-                                    <th className="py-2.5 px-3">SSIDs Observed</th>
-                                    <th className="py-2.5 px-3 text-right">Avg RF</th>
-                                    <th className="py-2.5 px-3 text-right">Active Clients</th>
-                                    <th className="py-2.5 px-3 text-right">7d Unique</th>
-                                    <th className="py-2.5 px-4 text-right">Last Seen</th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-800/70 font-mono">
-                                {(activeTab === "dark" ? (data?.goneDarkAps || []) : (data?.busiestAps || [])).length === 0 && (
+                    <>
+                        {activeApList.length > 0 && (
+                            <div className="px-4 py-2 bg-slate-950/60 border-b border-slate-800">
+                                <PaginationControls
+                                    totalRecords={activeApList.length}
+                                    page={apPage}
+                                    limit={apLimit}
+                                    limitOptions={[25, 50, 100, 250]}
+                                    onPageChange={setApPage}
+                                    onLimitChange={(l) => { setApLimit(l); setApPage(1); }}
+                                    showLimitSelector={true}
+                                />
+                            </div>
+                        )}
+                        <div className="overflow-auto max-h-[65vh] custom-scrollbar">
+                            <table className="w-full text-left border-collapse text-xs">
+                                <thead className="sticky top-0 z-10 bg-slate-950 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800 shadow-sm">
                                     <tr>
-                                        <td colSpan={9} className="py-10 text-center text-slate-400 font-sans text-xs">
-                                            {activeTab === "dark"
-                                                ? "No gone-dark APs detected for the current filters."
-                                                : "No access points match the active filters."}
-                                            {hasFilters && (
-                                                <button type="button" onClick={clearAllFilters} className="ml-2 text-sky-400 hover:underline font-semibold cursor-pointer">
-                                                    Clear Filters
-                                                </button>
-                                            )}
-                                        </td>
+                                        <th className="py-2.5 px-4 bg-slate-950">Access Point</th>
+                                        <th className="py-2.5 px-3 bg-slate-950">Upstream Switch / Port</th>
+                                        <th className="py-2.5 px-3 bg-slate-950">Site / Floor</th>
+                                        <th className="py-2.5 px-3 bg-slate-950">Controller</th>
+                                        <th className="py-2.5 px-3 bg-slate-950">SSIDs Observed</th>
+                                        <th className="py-2.5 px-3 text-right bg-slate-950">Avg RF</th>
+                                        <th className="py-2.5 px-3 text-right bg-slate-950">Active Clients</th>
+                                        <th className="py-2.5 px-3 text-right bg-slate-950">7d Unique</th>
+                                        <th className="py-2.5 px-4 text-right bg-slate-950">Last Seen</th>
                                     </tr>
-                                )}
-                                {(activeTab === "dark" ? (data?.goneDarkAps || []) : (data?.busiestAps || [])).map((ap: any) => {
+                                </thead>
+                                <tbody className="divide-y divide-slate-800/70 font-mono">
+                                    {paginatedAps.length === 0 && (
+                                        <tr>
+                                            <td colSpan={9} className="py-10 text-center text-slate-400 font-sans text-xs">
+                                                {activeTab === "dark"
+                                                    ? "No gone-dark APs detected for the current filters."
+                                                    : "No access points match the active filters."}
+                                                {(hasFilters || searchQuery) && (
+                                                    <button type="button" onClick={clearAllFilters} className="ml-2 text-sky-400 hover:underline font-semibold cursor-pointer">
+                                                        Clear Filters
+                                                    </button>
+                                                )}
+                                            </td>
+                                        </tr>
+                                    )}
+                                    {paginatedAps.map((ap: any) => {
                                     const vs = getVendorStyle(ap.vendor);
                                     return (
                                     <tr
@@ -754,7 +781,8 @@ export default function WirelessMonitorPage() {
                                 })}
                             </tbody>
                         </table>
-                    </div>
+                        </div>
+                    </>
                 ) : (
                     <>
                         {totalClients > 0 && (
@@ -763,24 +791,24 @@ export default function WirelessMonitorPage() {
                                     totalRecords={totalClients}
                                     page={page}
                                     limit={limit}
-                                    limitOptions={[25, 50, 100]}
+                                    limitOptions={[25, 50, 100, 250]}
                                     onPageChange={setPage}
                                     onLimitChange={(l) => { setLimit(l); setPage(1); }}
                                     showLimitSelector={true}
                                 />
                             </div>
                         )}
-                        <div className="overflow-x-auto">
+                        <div className="overflow-auto max-h-[65vh] custom-scrollbar">
                             <table className="w-full text-left border-collapse text-xs">
-                                <thead className="bg-slate-950/90 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
+                                <thead className="sticky top-0 z-10 bg-slate-950 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800 shadow-sm">
                                     <tr>
-                                        <th className="py-2.5 px-4">Client IP / MAC</th>
-                                        <th className="py-2.5 px-3">Access Point</th>
-                                        <th className="py-2.5 px-3">SSID / VLAN</th>
-                                        <th className="py-2.5 px-3">Site / Floor</th>
-                                        <th className="py-2.5 px-3">Controller</th>
-                                        <th className="py-2.5 px-3">Last Seen</th>
-                                        <th className="py-2.5 px-4 text-right">Live Signal</th>
+                                        <th className="py-2.5 px-4 bg-slate-950">Client IP / MAC</th>
+                                        <th className="py-2.5 px-3 bg-slate-950">Access Point</th>
+                                        <th className="py-2.5 px-3 bg-slate-950">SSID / VLAN</th>
+                                        <th className="py-2.5 px-3 bg-slate-950">Site / Floor</th>
+                                        <th className="py-2.5 px-3 bg-slate-950">Controller</th>
+                                        <th className="py-2.5 px-3 bg-slate-950">Last Seen</th>
+                                        <th className="py-2.5 px-4 text-right bg-slate-950">Live Signal</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/70 font-mono">
