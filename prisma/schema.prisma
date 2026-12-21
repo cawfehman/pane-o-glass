@@ -932,3 +932,33 @@ model WirelessTelemetrySnapshot {
 
   @@index([timestamp])
 }
+
+model ProtocolHygieneFinding {
+  id             String   @id @default(cuid())
+  findingKey     String   @unique // deterministic dedup key per category
+  category       String   // "tls" | "ldap" | "ssh" | "ntlm"
+  destIp         String?
+  destHostname   String?
+  destPort       Int?
+  srcIp          String?
+  srcHostname    String?
+  localDest      Boolean  @default(true)
+  protocolLabel  String?  // e.g. "TLS1.0", "LDAP:389", "SSHv2", "NTLM"
+  detail         String?  // SNI, cipher, sample query, or ssh banner
+  secondaryInfo  String?  // cert subject, domain\user, or weak algorithms JSON/CSV
+  weaknesses     String[] @default([])
+  site           String?
+  idf            String?
+  macAddress     String?
+  uniqueClients  Int      @default(1)
+  eventCount     Int      @default(1)
+  failureCount   Int      @default(0)
+  successCount   Int      @default(0)
+  firstSeen      DateTime @default(now())
+  lastSeen       DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([category, lastSeen])
+  @@index([category, destIp])
+  @@index([lastSeen])
+}

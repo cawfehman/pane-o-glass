@@ -22,7 +22,7 @@ import {
 } from "@/components/enrichment/EntityEnrichmentDrawer";
 
 type Category = "tls" | "ldap" | "ssh" | "ntlm";
-type WindowKey = "1h" | "24h" | "7d";
+type WindowKey = "24h" | "7d" | "30d" | "90d";
 
 function csvSafeCell(val: unknown): string {
     let s = String(val ?? "");
@@ -46,9 +46,9 @@ function formatTime(iso?: string | null) {
 
 export default function ProtocolHygienePage() {
     const [category, setCategory] = useState<Category>("tls");
-    const [windowKey, setWindowKey] = useState<WindowKey>("24h");
+    const [windowKey, setWindowKey] = useState<WindowKey>("30d");
     const [localOnly, setLocalOnly] = useState(true);
-    const [failuresOnly, setFailuresOnly] = useState(true);
+    const [showQuiet, setShowQuiet] = useState(true);
 
     const [data, setData] = useState<any>(null);
     const [loading, setLoading] = useState(false);
@@ -59,16 +59,16 @@ export default function ProtocolHygienePage() {
     const [limit, setLimit] = useState(50);
     const [drawerTarget, setDrawerTarget] = useState<EntityDrawerTarget | null>(null);
 
-    const fetchReport = async () => {
+    const fetchReport = async (live = false) => {
         setLoading(true);
         setError(null);
         try {
             const params = new URLSearchParams({
                 category,
                 window: windowKey,
-                localOnly: localOnly ? "1" : "0",
-                failuresOnly: failuresOnly ? "1" : "0"
+                localOnly: localOnly ? "1" : "0"
             });
+            if (live) params.set("live", "1");
             const res = await fetch(`/api/security/protocol-hygiene?${params.toString()}`, { cache: "no-store" });
             const json = await res.json();
             if (!res.ok) throw new Error(json.error || "Failed to query protocol hygiene telemetry");
@@ -82,15 +82,15 @@ export default function ProtocolHygienePage() {
     };
 
     useEffect(() => {
-        fetchReport();
-    }, [category, windowKey, localOnly, failuresOnly]);
+        fetchReport(false);
+    }, [category, windowKey, localOnly]);
 
     const filteredRows = useMemo(() => {
-        const list = Array.isArray(data?.rows) ? data.rows : [];
+        const list = (Array.isArray(data?.rows) ? data.rows : []).filter((r: any) => showQuiet || !r.isQuiet7d);
         const q = search.trim().toLowerCase();
         if (!q) return list;
         return list.filter((r: any) => JSON.stringify(r).toLowerCase().includes(q));
-    }, [data, search]);
+    }, [data, search, showQuiet]);
 
     const paginatedRows = useMemo(() => {
         const start = (page - 1) * limit;
@@ -150,14 +150,20 @@ export default function ProtocolHygienePage() {
                             </span>
                         </h1>
                         <p className="text-xs text-slate-400">
-                            Enterprise-wide deprecation radar across TLS, LDAP, SSH, and NTLM wire metadata — enriched with IPAM site &amp; endpoint context.
+                            90-day deduplicated deprecation tracker across TLS, LDAP, SSH, and NTLM — served instantly from PostgreSQL with IPAM &amp; ISE enrichment.
+                            {data?.syncJob?.lastRun && (
+                                <span className="ml-2 text-emerald-400 font-mono">• Last Rollup: {formatTime(data.syncJob.lastRun)}</span>
+                            )}
+                            {data?.source === "live" && (
+                                <span className="ml-2 text-amber-400 font-mono">• Live Graylog Mode</span>
+                            )}
                         </p>
                     </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
                     <div className="flex items-center bg-slate-950 p-0.5 rounded-xl border border-slate-800 text-xs">
-                        {(["1h", "24h", "7d"] as const).map(w => (
+                        {(["24h", "7d", "30d", "90d"] as const).map(w => (
                             <button
                                 key={w}
                                 type="button"
@@ -173,6 +179,16 @@ export default function ProtocolHygienePage() {
 
                     <button
                         type="button"
+                        onClick={() => fetchReport(true)}
+                        disabled={loading}
+                        className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-sky-300 text-xs font-semibold border border-slate-700 cursor-pointer"
+                        title="Run an on-demand live Graylog query instead of reading the PostgreSQL rollup"
+                    >
+                        Live Scan
+                    </button>
+
+                    <button
+                        type="button"
                         onClick={handleExportCsv}
                         disabled={filteredRows.length === 0}
                         className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-xs font-semibold border border-slate-700 flex items-center gap-1.5 cursor-pointer"
@@ -183,7 +199,7 @@ export default function ProtocolHygienePage() {
 
                     <button
                         type="button"
-                        onClick={fetchReport}
+                        onClick={() => fetchReport(false)}
                         disabled={loading}
                         className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
                         title="Refresh"
@@ -208,9 +224,13 @@ export default function ProtocolHygienePage() {
                                     : "bg-slate-950/70 border-slate-800 hover:border-slate-700"
                             }`}
                         >
-                            <div className="flex items-center gap-2 text-xs font-bold text-white">
-                                {t.icon}
-                                <span>{t.label}</span>
+                            <div className="flex items-center justify-between gap-2 text-xs font-bold text-white">
+                                <span className="flex items-center gap-2">{t.icon}<span>{t.label}</span></span>
+                                {data?.categoryCounts && (
+                                    <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-200">
+                                        {(data.categoryCounts[t.id] ?? 0).toLocaleString()}
+                                    </span>
+                                )}
                             </div>
                             <div className="text-[11px] text-slate-400 mt-1">{t.desc}</div>
                         </button>
@@ -248,21 +268,19 @@ export default function ProtocolHygienePage() {
                                     onChange={(e) => setLocalOnly(e.target.checked)}
                                     className="accent-sky-500 cursor-pointer"
                                 />
-                                <span>Internal Destinations Only (`local_dest:true`)</span>
+                                <span>Internal Destinations Only</span>
                             </label>
                         )}
 
-                        {category === "ntlm" && (
-                            <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-                                <input
-                                    type="checkbox"
-                                    checked={failuresOnly}
-                                    onChange={(e) => setFailuresOnly(e.target.checked)}
-                                    className="accent-purple-500 cursor-pointer"
-                                />
-                                <span>Failures Only (`ntlm_success:false`)</span>
-                            </label>
-                        )}
+                        <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                            <input
+                                type="checkbox"
+                                checked={showQuiet}
+                                onChange={(e) => setShowQuiet(e.target.checked)}
+                                className="accent-emerald-500 cursor-pointer"
+                            />
+                            <span>Include Quiet / Likely Remediated (7d+)</span>
+                        </label>
                     </div>
 
                     {data && (
