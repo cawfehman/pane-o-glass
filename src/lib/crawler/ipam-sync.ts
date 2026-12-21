@@ -166,26 +166,8 @@ export function buildSnapshotSubnetCatalog(devices: any[]): {
         return null;
     };
 
-    const protoLabels: Record<string, string> = {
-        "C": "Directly Connected",
-        "L": "Local Interface",
-        "S": "Static Route",
-        "S*": "Static Default Route",
-        "D": "EIGRP Internal",
-        "D EX": "EIGRP External",
-        "D*EX": "EIGRP External Candidate",
-        "O": "OSPF Intra-Area",
-        "O IA": "OSPF Inter-Area",
-        "O E1": "OSPF External (E1)",
-        "O E2": "OSPF External (E2)",
-        "O N1": "OSPF NSSA (N1)",
-        "O N2": "OSPF NSSA (N2)",
-        "B": "BGP",
-        "R": "RIP",
-        "I": "IS-IS"
-    };
-
-    // Pass 2 (Tier 2): Authoritative Directly Connected (C/L) and Static (S) routes only
+    // Pass 2 (Tier 2): Authoritative Directly Connected (C) routes only
+    // (Excludes S/D/O/B transit & external routes from IPAM while keeping full routes in CrawlDevice.routes for Path Tracer)
     for (const dev of devices) {
         if (dev.status && dev.status !== "REACHABLE") continue;
         const host = String(dev.hostname || dev.ipAddress || "").split(".")[0].trim();
@@ -195,69 +177,35 @@ export function buildSnapshotSubnetCatalog(devices: any[]): {
 
         for (const rt of routes) {
             const protoRaw = String(rt?.protocol || "").trim().toUpperCase();
-            const isAuthoritative = protoRaw === "C" || protoRaw === "L" || protoRaw === "S" || protoRaw === "S*";
-            if (!isAuthoritative) continue;
+            if (protoRaw !== "C") continue;
 
             const net = parseRouteNet(rt);
             if (!net || seenSviCidrs.has(net.cidr) || seenRouteCidrs.has(net.cidr)) continue;
             seenRouteCidrs.add(net.cidr);
 
             const outIntf = String(rt?.outgoing_interface || rt?.interface || rt?.exit_interface || "").trim();
-            const nextHop = String(rt?.next_hop || "").trim();
-            const protoLabel = protoLabels[protoRaw] || "Connected / Static Route";
-            const viaPart = nextHop && protoRaw !== "C" && protoRaw !== "L" ? ` via ${nextHop}` : "";
             const intfPart = outIntf ? ` (${outIntf})` : "";
             subnets.push({
                 cidr: net.cidr,
                 networkLong: net.networkLong,
                 maskBits: net.maskBits,
-                gatewayIp: nextHop || longToIp(net.networkLong),
+                gatewayIp: longToIp(net.networkLong),
                 gatewaySwitch: host,
-                gatewayInterface: outIntf || "Route",
+                gatewayInterface: outIntf || "Connected",
                 vlanId: extractVlanId(outIntf),
-                description: `${protoLabel}${viaPart}${intfPart}`,
+                description: `Directly Connected${intfPart}`,
                 site,
                 idf
             });
         }
     }
 
-    // Pass 3 (Tier 3): Last-resort CIDR mask fallback for dynamic routes (EIGRP/OSPF/BGP)
-    // Never stamps a random transit switch or wrong site as the gateway!
-    const seenDynamicCidrs = new Set<string>();
-    for (const dev of devices) {
-        if (dev.status && dev.status !== "REACHABLE") continue;
-        const routes = parseJsonField<any[]>(dev.routes, []);
-
-        for (const rt of routes) {
-            const protoRaw = String(rt?.protocol || "").trim().toUpperCase();
-            if (protoRaw === "C" || protoRaw === "L" || protoRaw === "S" || protoRaw === "S*") continue;
-
-            const net = parseRouteNet(rt);
-            if (!net || seenSviCidrs.has(net.cidr) || seenRouteCidrs.has(net.cidr) || seenDynamicCidrs.has(net.cidr)) continue;
-            seenDynamicCidrs.add(net.cidr);
-
-            const protoLabel = protoLabels[protoRaw] || (protoRaw ? `Routing Protocol (${protoRaw})` : "Dynamic Route");
-            subnets.push({
-                cidr: net.cidr,
-                networkLong: net.networkLong,
-                maskBits: net.maskBits,
-                gatewayIp: longToIp(net.networkLong),
-                gatewaySwitch: "Dynamic Route (External/Firewall)",
-                gatewayInterface: protoLabel,
-                vlanId: null,
-                description: `${protoLabel} (CIDR mask only — gateway external/uncrawled)`,
-                site: null,
-                idf: null
-            });
-        }
-    }
-
-    // Sort longest prefix first, preferring Tier 1 (SVI) > Tier 2 (Connected/Static) > Tier 3 (Dynamic) on ties
+    // Sort longest prefix first, preferring SVIs (seenSviCidrs) over C-route fallback on ties
     subnets.sort((a, b) => {
         if (b.maskBits !== a.maskBits) return b.maskBits - a.maskBits;
-        const tierOf = (cidr: string) => seenSviCidrs.has(cidr) ? 3 : seenRouteCidrs.has(cidr) ? 2 : 1;
-        return tierOf(b.cidr) - tierOf(a.cidr);
+        const aSvi = seenSviCidrs.has(a.cidr) ? 1 : 0;
+        const bSvi = seenSviCidrs.has(b.cidr) ? 1 : 0;
+        return bSvi - aSvi;
     });
 
     return { subnets, subnetByKey };
