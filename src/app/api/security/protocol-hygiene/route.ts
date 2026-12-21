@@ -56,6 +56,13 @@ async function queryPrimaryGraylog(streamId: string, query: string, rangeSeconds
     return { configured: true, messages, totalResults };
 }
 
+function cleanField(val: unknown): string | null {
+    if (val === null || val === undefined) return null;
+    const s = String(val).trim();
+    if (!s || s.toLowerCase() === "null" || s.toLowerCase() === "undefined" || s === "-") return null;
+    return s;
+}
+
 export async function GET(request: NextRequest) {
     try {
         const session = await auth();
@@ -73,6 +80,7 @@ export async function GET(request: NextRequest) {
         const windowKey = WINDOW_DAYS[searchParams.get("window") || "30d"] ? (searchParams.get("window") || "30d") : "30d";
         const days = WINDOW_DAYS[windowKey];
         const localOnly = searchParams.get("localOnly") !== "0";
+        const includeAnonymous = searchParams.get("includeAnonymous") === "1";
         const forceLive = searchParams.get("live") === "1";
         const isExport = searchParams.get("export") === "1";
 
@@ -91,7 +99,16 @@ export async function GET(request: NextRequest) {
                         where: {
                             category,
                             lastSeen: { gte: since },
-                            ...(category === "tls" && localOnly ? { localDest: true } : {})
+                            ...(category === "tls" && localOnly ? { localDest: true } : {}),
+                            ...(category === "ntlm" && !includeAnonymous
+                                ? {
+                                    AND: [
+                                        { detail: { not: null } },
+                                        { detail: { not: "(anonymous)" } },
+                                        { NOT: { detail: { endsWith: "\\(anonymous)" } } }
+                                    ]
+                                }
+                                : {})
                         },
                         orderBy: [{ lastSeen: "desc" }, { eventCount: "desc" }],
                         take: 2000
@@ -117,10 +134,10 @@ export async function GET(request: NextRequest) {
                             key: r.findingKey,
                             category: r.category,
                             destIp: r.destIp,
-                            destHostname: r.destHostname,
+                            destHostname: cleanField(r.destHostname),
                             destPort: r.destPort,
                             srcIp: r.srcIp,
-                            srcHostname: r.srcHostname,
+                            srcHostname: cleanField(r.srcHostname),
                             localDest: r.localDest,
                             sslVersion: r.protocolLabel,
                             sni: r.category === "tls" ? r.detail : null,
@@ -183,7 +200,9 @@ export async function GET(request: NextRequest) {
                 ? "ldap_encrypted_sasl_payload_count:0 AND (dest_port:389 OR dest_port:3268)"
                 : category === "ssh"
                 ? "ssh_version:1 OR ssh_kex_alg:*sha1* OR ssh_kex_alg:*group1* OR ssh_mac_alg:*sha1* OR ssh_mac_alg:*md5* OR ssh_cipher_alg:*cbc* OR ssh_cipher_alg:*arcfour* OR ssh_cipher_alg:*3des* OR ssh_host_key_alg:ssh-rsa"
-                : "ntlm_success:false";
+                : includeAnonymous
+                ? "ntlm_success:false OR (_exists_:ntlm_username AND NOT ntlm_username:null)"
+                : "(_exists_:ntlm_username AND NOT ntlm_username:null) OR (ntlm_success:false AND ntlm_status:>0)";
 
         const graylogRes = await queryPrimaryGraylog(
             VECTRA_STREAMS[category as keyof typeof VECTRA_STREAMS],
@@ -260,20 +279,30 @@ export async function GET(request: NextRequest) {
                 }
             } else {
                 if (!srcIp) continue;
-                const user = String(m.ntlm_username || "").trim() || "(anonymous)";
-                const domain = String(m.ntlm_domain || "").trim();
-                const acct = domain ? `${domain}\\${user}` : user;
+                const rawUser = cleanField(m.ntlm_username);
+                const rawDomain = cleanField(m.ntlm_domain);
+                const ntlmStatus = Number(m.ntlm_status ?? 0);
+                const isSuccess = m.ntlm_success === true || String(m.ntlm_success).toLowerCase() === "true";
+                if (!includeAnonymous && !rawUser) continue;
+                const user = rawUser || "(anonymous)";
+                const acct = rawDomain ? `${rawDomain}\\${user}` : user;
                 const key = `ntlm|${srcIp}->${destIp}|${acct}`;
                 const cur = grouped.get(key);
+                const isFail = !isSuccess && (ntlmStatus > 0 || Boolean(rawUser));
                 if (!cur) {
                     grouped.set(key, {
-                        key, srcIp, srcHostname: m.src_hostname || null, destIp, destHostname: m.dest_hostname || null,
-                        destPort, username: acct, failureCount: 1, successCount: 0, eventCount: 1,
+                        key, srcIp, srcHostname: cleanField(m.src_hostname) || cleanField(m.ntlm_hostname),
+                        destIp, destHostname: cleanField(m.dest_hostname),
+                        destPort, username: acct,
+                        failureCount: isFail ? 1 : 0,
+                        successCount: isSuccess ? 1 : 0,
+                        eventCount: 1,
                         firstSeen: m.timestamp, lastSeen: m.timestamp, isQuiet7d: false
                     });
                 } else {
                     cur.eventCount += 1;
-                    cur.failureCount += 1;
+                    if (isFail) cur.failureCount += 1;
+                    if (isSuccess) cur.successCount += 1;
                 }
             }
         }

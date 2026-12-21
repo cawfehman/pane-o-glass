@@ -76,6 +76,28 @@ interface UpsertFinding {
     enrichIp: string | null;
 }
 
+function cleanStr(val: unknown): string | null {
+    if (val === null || val === undefined) return null;
+    const s = String(val).trim();
+    if (!s || s.toLowerCase() === "null" || s.toLowerCase() === "undefined" || s === "-") return null;
+    return s;
+}
+
+function decodeNtlmStatus(status: unknown): string | null {
+    const n = Number(status);
+    if (!Number.isFinite(n) || n === 0) return null;
+    const map: Record<number, string> = {
+        3221225494: "LOGON_FAILURE (0xC000006D)",
+        3221225581: "NO_SUCH_USER (0xC0000064)",
+        3221225578: "WRONG_PASSWORD (0xC000006A)",
+        3221225583: "ACCOUNT_RESTRICTION (0xC000006E)",
+        3221225586: "ACCOUNT_DISABLED (0xC0000072)",
+        3221226036: "ACCOUNT_LOCKED_OUT (0xC0000234)",
+        3221225506: "ACCESS_DENIED (0xC0000022)"
+    };
+    return map[n] || `NTSTATUS ${n}`;
+}
+
 async function run() {
     const startMs = Date.now();
     const now = new Date();
@@ -96,7 +118,7 @@ async function run() {
             queryGraylog(VECTRA_STREAMS.tls, "ssl_version_num:<771 AND ssl_version_num:>0", rangeSeconds, 2000).catch(() => []),
             queryGraylog(VECTRA_STREAMS.ldap, "ldap_encrypted_sasl_payload_count:0 AND (dest_port:389 OR dest_port:3268)", rangeSeconds, 2000).catch(() => []),
             queryGraylog(VECTRA_STREAMS.ssh, "ssh_version:1 OR ssh_kex_alg:*sha1* OR ssh_kex_alg:*group1* OR ssh_mac_alg:*sha1* OR ssh_mac_alg:*md5* OR ssh_cipher_alg:*cbc* OR ssh_cipher_alg:*arcfour* OR ssh_cipher_alg:*3des* OR ssh_host_key_alg:ssh-rsa", rangeSeconds, 2000).catch(() => []),
-            queryGraylog(VECTRA_STREAMS.ntlm, "ntlm_success:false", rangeSeconds, 2000).catch(() => [])
+            queryGraylog(VECTRA_STREAMS.ntlm, "(_exists_:ntlm_username AND NOT ntlm_username:null) OR ntlm_success:true OR (ntlm_success:false AND ntlm_status:>0)", rangeSeconds, 2000).catch(() => [])
         ]);
 
         const findings = new Map<string, UpsertFinding>();
@@ -120,10 +142,10 @@ async function run() {
                     findingKey: key,
                     category: "tls",
                     destIp,
-                    destHostname: m.dest_hostname ? String(m.dest_hostname) : null,
+                    destHostname: cleanStr(m.dest_hostname),
                     destPort,
-                    srcIp: m.src_ip ? String(m.src_ip) : null,
-                    srcHostname: m.src_hostname ? String(m.src_hostname) : null,
+                    srcIp: cleanStr(m.src_ip),
+                    srcHostname: cleanStr(m.src_hostname),
                     localDest: Boolean(m.local_dest),
                     protocolLabel: ver,
                     detail: sni || (m.ssl_cipher ? String(m.ssl_cipher) : null),
@@ -158,10 +180,10 @@ async function run() {
                     findingKey: key,
                     category: "ldap",
                     destIp,
-                    destHostname: m.dest_hostname ? String(m.dest_hostname) : null,
+                    destHostname: cleanStr(m.dest_hostname),
                     destPort,
                     srcIp,
-                    srcHostname: m.src_hostname ? String(m.src_hostname) : null,
+                    srcHostname: cleanStr(m.src_hostname),
                     localDest: true,
                     protocolLabel: `LDAP:${destPort}`,
                     detail: m.ldap_query ? String(m.ldap_query).slice(0, 160) : null,
@@ -207,10 +229,10 @@ async function run() {
                     findingKey: key,
                     category: "ssh",
                     destIp,
-                    destHostname: m.dest_hostname ? String(m.dest_hostname) : null,
+                    destHostname: cleanStr(m.dest_hostname),
                     destPort,
-                    srcIp: m.src_ip ? String(m.src_ip) : null,
-                    srcHostname: m.src_hostname ? String(m.src_hostname) : null,
+                    srcIp: cleanStr(m.src_ip),
+                    srcHostname: cleanStr(m.src_hostname),
                     localDest: Boolean(m.local_dest ?? true),
                     protocolLabel: `SSHv${m.ssh_version || "2"}`,
                     detail: m.ssh_server ? String(m.ssh_server).slice(0, 140) : null,
@@ -231,42 +253,60 @@ async function run() {
             }
         }
 
-        // 4. NTLM Failures
+        // 4. NTLM Hotspots (named accounts, anonymous successes, and confirmed non-zero NTSTATUS failures)
         for (const m of ntlmMsgs) {
-            const srcIp = String(m.src_ip || "").trim();
-            const destIp = String(m.dest_ip || "").trim();
+            const srcIp = cleanStr(m.src_ip);
+            const destIp = cleanStr(m.dest_ip);
             const destPort = Number(m.dest_port || 445);
-            const user = String(m.ntlm_username || "").trim() || "(anonymous)";
-            const domain = String(m.ntlm_domain || "").trim();
+            const rawUser = cleanStr(m.ntlm_username);
+            const rawDomain = cleanStr(m.ntlm_domain);
+            const ntlmStatus = Number(m.ntlm_status ?? 0);
+            const isSuccess = m.ntlm_success === true || String(m.ntlm_success).toLowerCase() === "true";
+
+            // Drop only pure SPNEGO / incomplete probe noise (blank username + not success + status 0)
+            if (!rawUser && !isSuccess && ntlmStatus === 0) continue;
             if (!srcIp || !destIp) continue;
-            const acct = domain ? `${domain}\\${user}` : user;
+
+            const isConfirmedFail = !isSuccess && (ntlmStatus > 0 || Boolean(rawUser));
+            const user = rawUser || "(anonymous)";
+            const acct = rawDomain ? `${rawDomain}\\${user}` : user;
             const key = `ntlm|${srcIp}->${destIp}|${acct}`;
             const ts = m.timestamp ? new Date(m.timestamp) : now;
+            const statusText = decodeNtlmStatus(ntlmStatus);
+            const weakness = !rawUser && isSuccess
+                ? "Anonymous Null-Session Allowed"
+                : isConfirmedFail
+                ? (statusText || "NTLM Auth Failure")
+                : "Active NTLM Auth";
+
             const cur = findings.get(key);
             if (!cur) {
                 findings.set(key, {
                     findingKey: key,
                     category: "ntlm",
                     destIp,
-                    destHostname: m.dest_hostname ? String(m.dest_hostname) : null,
+                    destHostname: cleanStr(m.dest_hostname),
                     destPort,
                     srcIp,
-                    srcHostname: m.src_hostname ? String(m.src_hostname) : (m.ntlm_hostname ? String(m.ntlm_hostname) : null),
+                    srcHostname: cleanStr(m.src_hostname) || cleanStr(m.ntlm_hostname),
                     localDest: true,
                     protocolLabel: "NTLM",
                     detail: acct,
-                    secondaryInfo: m.ntlm_status !== undefined ? `Status ${m.ntlm_status}` : null,
-                    weaknesses: ["NTLM Failure"],
+                    secondaryInfo: statusText,
+                    weaknesses: [weakness],
                     uniqueClients: 1,
                     eventCount: 1,
-                    failureCount: 1,
-                    successCount: 0,
+                    failureCount: isConfirmedFail ? 1 : 0,
+                    successCount: isSuccess ? 1 : 0,
                     lastSeen: ts,
                     enrichIp: srcIp
                 });
             } else {
                 cur.eventCount += 1;
-                cur.failureCount += 1;
+                if (isConfirmedFail) cur.failureCount += 1;
+                if (isSuccess) cur.successCount += 1;
+                if (statusText && !cur.secondaryInfo) cur.secondaryInfo = statusText;
+                if (!cur.weaknesses.includes(weakness)) cur.weaknesses.push(weakness);
                 if (ts > cur.lastSeen) cur.lastSeen = ts;
             }
         }

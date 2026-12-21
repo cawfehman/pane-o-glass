@@ -50,6 +50,7 @@ export default function ProtocolHygienePage() {
     const [category, setCategory] = useState<Category>("tls");
     const [windowKey, setWindowKey] = useState<WindowKey>("30d");
     const [localOnly, setLocalOnly] = useState(true);
+    const [includeAnonymous, setIncludeAnonymous] = useState(false);
     const [showQuiet, setShowQuiet] = useState(true);
 
     const [data, setData] = useState<any>(null);
@@ -70,7 +71,8 @@ export default function ProtocolHygienePage() {
             const params = new URLSearchParams({
                 category,
                 window: windowKey,
-                localOnly: localOnly ? "1" : "0"
+                localOnly: localOnly ? "1" : "0",
+                includeAnonymous: includeAnonymous ? "1" : "0"
             });
             if (live) params.set("live", "1");
             const res = await fetch(`/api/security/protocol-hygiene?${params.toString()}`, { cache: "no-store" });
@@ -87,7 +89,7 @@ export default function ProtocolHygienePage() {
 
     useEffect(() => {
         fetchReport(false);
-    }, [category, windowKey, localOnly]);
+    }, [category, windowKey, localOnly, includeAnonymous]);
 
     const baseRows = useMemo(() => {
         return (Array.isArray(data?.rows) ? data.rows : []).filter((r: any) => showQuiet || !r.isQuiet7d);
@@ -323,8 +325,10 @@ export default function ProtocolHygienePage() {
 
                     <div className="grid grid-cols-1 md:grid-cols-5 gap-2.5">
                         {worstOffenders.map((off: any, idx: number) => {
-                            const maxMetric = Math.max(1, ...worstOffenders.map((x: any) => category === "ntlm" ? (x.failureCount || 1) : (x.eventCount || 1)));
-                            const metricVal = category === "ntlm" ? (off.failureCount || 0) : (off.eventCount || 0);
+                            const maxMetric = Math.max(1, ...worstOffenders.map((x: any) => category === "ntlm" ? ((x.failureCount || 0) || (x.eventCount || 1)) : (x.eventCount || 1)));
+                            const ntlmHasFails = (off.failureCount || 0) > 0;
+                            const metricVal = category === "ntlm" ? (ntlmHasFails ? off.failureCount : (off.eventCount || 0)) : (off.eventCount || 0);
+                            const metricLabel = category === "ntlm" ? (ntlmHasFails ? "fails" : "auths") : "events";
                             const pct = Math.max(12, Math.round((metricVal / maxMetric) * 100));
                             const primaryIp = (category === "ldap" || category === "ntlm") ? off.srcIp : off.destIp;
                             const title = category === "ntlm"
@@ -364,7 +368,7 @@ export default function ProtocolHygienePage() {
                                     <div className="space-y-1">
                                         <div className="flex items-center justify-between text-[10px] font-mono">
                                             <span className="text-rose-300 font-bold">
-                                                {metricVal.toLocaleString()} {category === "ntlm" ? "fails" : "events"}
+                                                {metricVal.toLocaleString()} {metricLabel}
                                             </span>
                                             {off.uniqueClients > 1 && (
                                                 <span className="text-slate-400">{off.uniqueClients} clients</span>
@@ -424,6 +428,18 @@ export default function ProtocolHygienePage() {
                                     className="accent-sky-500 cursor-pointer"
                                 />
                                 <span>Internal Destinations Only</span>
+                            </label>
+                        )}
+
+                        {category === "ntlm" && (
+                            <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                                <input
+                                    type="checkbox"
+                                    checked={includeAnonymous}
+                                    onChange={(e) => setIncludeAnonymous(e.target.checked)}
+                                    className="accent-amber-500 cursor-pointer"
+                                />
+                                <span>Include (anonymous) / Null Sessions</span>
                             </label>
                         )}
 
