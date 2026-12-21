@@ -74,6 +74,8 @@ export default function HierarchicalMapCanvas({
 
     // Per-scope saved offsets map: scopeKey -> { nodeId -> { dx, dy } }
     const [scopeOffsetsMap, setScopeOffsetsMap] = useState<Record<string, Record<string, { dx: number; dy: number }>>>({});
+    // Per-scope saved viewport map: scopeKey -> { zoom, pan }
+    const [scopeViewportMap, setScopeViewportMap] = useState<Record<string, { zoom: number; pan: { x: number; y: number } }>>({});
     const [allSavedViews, setAllSavedViews] = useState<Array<{
         id: string;
         name: string;
@@ -83,6 +85,7 @@ export default function HierarchicalMapCanvas({
         isPreset: boolean;
         createdBy?: string | null;
         nodeOffsets: Record<string, { dx: number; dy: number }>;
+        viewport?: { zoom: number; pan: { x: number; y: number } } | null;
     }>>([]);
     const [activePresetName, setActivePresetName] = useState<string | null>(null);
     const [presetMenuOpen, setPresetMenuOpen] = useState(false);
@@ -115,8 +118,19 @@ export default function HierarchicalMapCanvas({
     const svgWrapRef = useRef<HTMLDivElement | null>(null);
     const [zoom, setZoom] = useState(1);
     const [pan, setPan] = useState({ x: 0, y: 0 });
+    const zoomRef = useRef(1);
+    const panRef = useRef({ x: 0, y: 0 });
+    useEffect(() => { zoomRef.current = zoom; }, [zoom]);
+    useEffect(() => { panRef.current = pan; }, [pan]);
     const isPanningRef = useRef(false);
+    const panMovedRef = useRef(false);
     const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 });
+    const isLockedRef = useRef(isLocked);
+    useEffect(() => { isLockedRef.current = isLocked; }, [isLocked]);
+
+    // Triggered after offsets/views update so fitToView uses fresh graph.nodes (never stale closures)
+    const [viewportSyncTick, setViewportSyncTick] = useState(0);
+    const pendingViewportRef = useRef<{ type: "fit" } | { type: "restore"; viewport: { zoom: number; pan: { x: number; y: number } } } | null>(null);
 
     // Node dragging state
     const draggingNodeRef = useRef<{
@@ -130,6 +144,10 @@ export default function HierarchicalMapCanvas({
 
     const currentScopeKey = getScopeKey(scope);
     const currentOffsets = scopeOffsetsMap[currentScopeKey] || {};
+    const currentScopeKeyRef = useRef(currentScopeKey);
+    const scopeOffsetsMapRef = useRef(scopeOffsetsMap);
+    useEffect(() => { currentScopeKeyRef.current = currentScopeKey; }, [currentScopeKey]);
+    useEffect(() => { scopeOffsetsMapRef.current = scopeOffsetsMap; }, [scopeOffsetsMap]);
 
     // Load saved v3 per-scope blueprints & named presets from /api/crawler/views
     const loadSavedViews = useCallback(async (applyInitialOffsets = false) => {
@@ -142,6 +160,8 @@ export default function HierarchicalMapCanvas({
 
             const sharedLoaded: Record<string, Record<string, { dx: number; dy: number }>> = {};
             const personalLoaded: Record<string, Record<string, { dx: number; dy: number }>> = {};
+            const sharedViewports: Record<string, { zoom: number; pan: { x: number; y: number } }> = {};
+            const personalViewports: Record<string, { zoom: number; pan: { x: number; y: number } }> = {};
             const parsedList: typeof allSavedViews = [];
 
             for (const v of data.views) {
@@ -150,6 +170,15 @@ export default function HierarchicalMapCanvas({
                     const isPreset = Boolean(v.layoutData.presetLabel) || String(v.name || "").startsWith("Atlas Preset");
                     const displayName = v.layoutData.presetLabel
                         || (String(v.name || "").startsWith("Atlas Blueprint:") ? "Shared Default" : String(v.name || ""));
+                    const vp = v.layoutData.viewport && typeof v.layoutData.viewport.zoom === "number" && v.layoutData.viewport.pan
+                        ? {
+                            zoom: Math.min(Math.max(Number(v.layoutData.viewport.zoom), 0.2), 3.5),
+                            pan: {
+                                x: Number(v.layoutData.viewport.pan.x) || 0,
+                                y: Number(v.layoutData.viewport.pan.y) || 0
+                            }
+                        }
+                        : null;
                     parsedList.push({
                         id: v.id,
                         name: v.name,
@@ -158,13 +187,16 @@ export default function HierarchicalMapCanvas({
                         isPublic: v.isPublic !== false,
                         isPreset,
                         createdBy: v.createdBy || null,
-                        nodeOffsets: v.layoutData.nodeOffsets
+                        nodeOffsets: v.layoutData.nodeOffsets,
+                        viewport: vp
                     });
                     if (!isPreset) {
                         if (v.isPublic === false) {
                             personalLoaded[sk] = v.layoutData.nodeOffsets;
+                            if (vp) personalViewports[sk] = vp;
                         } else {
                             sharedLoaded[sk] = v.layoutData.nodeOffsets;
+                            if (vp) sharedViewports[sk] = vp;
                         }
                     }
                 }
@@ -173,9 +205,19 @@ export default function HierarchicalMapCanvas({
             setAllSavedViews(parsedList);
             if (applyInitialOffsets) {
                 const merged = { ...sharedLoaded, ...personalLoaded };
+                const mergedVp = { ...sharedViewports, ...personalViewports };
+                if (Object.keys(mergedVp).length > 0) {
+                    setScopeViewportMap(prev => ({ ...mergedVp, ...prev }));
+                }
                 if (Object.keys(merged).length > 0) {
                     setScopeOffsetsMap(prev => ({ ...merged, ...prev }));
                 }
+                // After saved layouts arrive, restore saved viewport for the current scope OR fit all nodes cleanly
+                const activeVp = mergedVp[currentScopeKey];
+                pendingViewportRef.current = activeVp
+                    ? { type: "restore", viewport: activeVp }
+                    : { type: "fit" };
+                setViewportSyncTick(t => t + 1);
             }
         } catch {
             // ignore
@@ -196,11 +238,17 @@ export default function HierarchicalMapCanvas({
             ...prev,
             [currentScopeKey]: { ...preset.nodeOffsets }
         }));
+        if (preset.viewport) {
+            setScopeViewportMap(prev => ({ ...prev, [currentScopeKey]: preset.viewport! }));
+            pendingViewportRef.current = { type: "restore", viewport: preset.viewport };
+        } else {
+            pendingViewportRef.current = { type: "fit" };
+        }
+        setViewportSyncTick(t => t + 1);
         setActivePresetName(preset.displayName);
         setPresetMenuOpen(false);
         setSaveToast(`Loaded "${preset.displayName}"`);
         setTimeout(() => setSaveToast(null), 2000);
-        setTimeout(() => fitToView(), 40);
     };
 
     const handleSaveNamedPreset = async () => {
@@ -222,7 +270,8 @@ export default function HierarchicalMapCanvas({
                         __v: 3,
                         scopeKey: currentScopeKey,
                         presetLabel: label,
-                        nodeOffsets: currentOffsets
+                        nodeOffsets: currentOffsets,
+                        viewport: { zoom: zoomRef.current, pan: panRef.current }
                     }
                 })
             });
@@ -305,11 +354,28 @@ export default function HierarchicalMapCanvas({
         });
     }, [graph.nodes]);
 
-    // Auto-fit when drilling to a new scope
+    // Auto-restore saved viewport or fit all nodes cleanly when drilling to a new scope or after views load
     useEffect(() => {
-        const t = requestAnimationFrame(() => fitToView(graph.nodes));
+        const pending = pendingViewportRef.current;
+        pendingViewportRef.current = null;
+        const t = requestAnimationFrame(() => {
+            if (pending?.type === "restore") {
+                setZoom(pending.viewport.zoom);
+                setPan(pending.viewport.pan);
+            } else if (pending?.type === "fit") {
+                fitToView(graph.nodes);
+            } else {
+                const savedVp = scopeViewportMap[currentScopeKey];
+                if (savedVp) {
+                    setZoom(savedVp.zoom);
+                    setPan(savedVp.pan);
+                } else {
+                    fitToView(graph.nodes);
+                }
+            }
+        });
         return () => cancelAnimationFrame(t);
-    }, [currentScopeKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [currentScopeKey, viewportSyncTick]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // Pure mouse wheel zoom (never hijacks to drill down)
     useEffect(() => {
@@ -326,10 +392,18 @@ export default function HierarchicalMapCanvas({
             setZoom(prevZ => {
                 const nextZ = Math.min(Math.max(prevZ * factor, 0.2), 3.5);
                 const ratio = nextZ / prevZ;
-                setPan(prevP => ({
-                    x: mouseX - (mouseX - prevP.x) * ratio,
-                    y: mouseY - (mouseY - prevP.y) * ratio
-                }));
+                setPan(prevP => {
+                    const nextP = {
+                        x: mouseX - (mouseX - prevP.x) * ratio,
+                        y: mouseY - (mouseY - prevP.y) * ratio
+                    };
+                    if (!isLockedRef.current) {
+                        const sk = currentScopeKeyRef.current;
+                        const offsets = scopeOffsetsMapRef.current[sk] || {};
+                        persistPersonalLayoutRef.current?.(sk, offsets, { zoom: nextZ, pan: nextP });
+                    }
+                    return nextP;
+                });
                 return nextZ;
             });
         };
@@ -341,6 +415,7 @@ export default function HierarchicalMapCanvas({
         if (e.button !== 0) return;
         if ((e.target as HTMLElement).closest("[data-atlas-node], button, input, select")) return;
         isPanningRef.current = true;
+        panMovedRef.current = false;
         panStartRef.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
         setSelectedNodeId(null);
     };
@@ -382,14 +457,21 @@ export default function HierarchicalMapCanvas({
         if (isPanningRef.current) {
             const dx = e.clientX - panStartRef.current.x;
             const dy = e.clientY - panStartRef.current.y;
+            if (Math.abs(dx) > 3 || Math.abs(dy) > 3) panMovedRef.current = true;
             setPan({ x: panStartRef.current.panX + dx, y: panStartRef.current.panY + dy });
         }
     };
 
-    const persistPersonalLayout = useCallback((scopeKeyToSave: string, offsetsToSave: Record<string, { dx: number; dy: number }>) => {
+    const persistPersonalLayout = useCallback((
+        scopeKeyToSave: string,
+        offsetsToSave: Record<string, { dx: number; dy: number }>,
+        viewportToSave?: { zoom: number; pan: { x: number; y: number } }
+    ) => {
         if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
         autoSaveTimerRef.current = setTimeout(async () => {
             setSavingBlueprint(true);
+            const vp = viewportToSave || { zoom: zoomRef.current, pan: panRef.current };
+            setScopeViewportMap(prev => ({ ...prev, [scopeKeyToSave]: vp }));
             try {
                 const viewName = `Atlas User Layout [${currentUser}]: ${scopeKeyToSave}`;
                 const res = await fetch("/api/crawler/views", {
@@ -403,12 +485,13 @@ export default function HierarchicalMapCanvas({
                         layoutData: {
                             __v: 3,
                             scopeKey: scopeKeyToSave,
-                            nodeOffsets: offsetsToSave
+                            nodeOffsets: offsetsToSave,
+                            viewport: vp
                         }
                     })
                 });
                 if (res.ok) {
-                    setSaveToast("Personal layout saved");
+                    setSaveToast("Personal layout & zoom saved");
                     setTimeout(() => setSaveToast(null), 2000);
                 }
             } catch {
@@ -419,15 +502,18 @@ export default function HierarchicalMapCanvas({
         }, 450);
     }, [currentUser, snapshotId]);
 
+    const persistPersonalLayoutRef = useRef<typeof persistPersonalLayout | null>(null);
+    useEffect(() => { persistPersonalLayoutRef.current = persistPersonalLayout; }, [persistPersonalLayout]);
+
     const handlePointerUp = () => {
         const wasDragged = Boolean(draggingNodeRef.current?.moved);
+        const wasPanned = isPanningRef.current && panMovedRef.current;
         isPanningRef.current = false;
+        panMovedRef.current = false;
         draggingNodeRef.current = null;
-        if (wasDragged) {
+        if (wasDragged || (wasPanned && !isLocked)) {
             const latestOffsets = scopeOffsetsMap[currentScopeKey] || {};
-            if (Object.keys(latestOffsets).length > 0) {
-                persistPersonalLayout(currentScopeKey, latestOffsets);
-            }
+            persistPersonalLayout(currentScopeKey, latestOffsets, { zoom: zoomRef.current, pan: panRef.current });
         }
     };
 
@@ -461,7 +547,8 @@ export default function HierarchicalMapCanvas({
                     layoutData: {
                         __v: 3,
                         scopeKey: currentScopeKey,
-                        nodeOffsets: currentOffsets
+                        nodeOffsets: currentOffsets,
+                        viewport: { zoom: zoomRef.current, pan: panRef.current }
                     }
                 })
             });
@@ -482,6 +569,13 @@ export default function HierarchicalMapCanvas({
             delete next[currentScopeKey];
             return next;
         });
+        setScopeViewportMap(prev => {
+            const next = { ...prev };
+            delete next[currentScopeKey];
+            return next;
+        });
+        pendingViewportRef.current = { type: "fit" };
+        setViewportSyncTick(t => t + 1);
         try {
             const viewName = `Atlas User Layout [${currentUser}]: ${currentScopeKey}`;
             await fetch(`/api/crawler/views?name=${encodeURIComponent(viewName)}`, { method: "DELETE" });
@@ -490,7 +584,6 @@ export default function HierarchicalMapCanvas({
         } catch {
             // ignore
         }
-        setTimeout(() => fitToView(), 30);
     };
 
     const hasCustomOffsets = Object.keys(currentOffsets).length > 0;
