@@ -249,6 +249,7 @@ async function run() {
         `============================================================\n`
     ];
 
+    let exitCode = 0;
     try {
         await new Promise<void>((resolve, reject) => {
             const proc = spawn(pythonBin, args, {
@@ -540,9 +541,8 @@ async function run() {
         });
 
         console.log(`[${new Date().toISOString()}] [SUCCESS] ${summaryMsg}`);
-        process.exit(0);
-
     } catch (err: any) {
+        exitCode = 1;
         console.error(`[${new Date().toISOString()}] [ERROR] Nightly crawl failed:`, err);
         try {
             runLogLines.push(`[${new Date().toISOString().substring(11, 19)}] [ERROR] ${err.message || String(err)}`);
@@ -562,11 +562,11 @@ async function run() {
                 message: err.message || "Nightly network crawl execution failed"
             }
         }).catch(() => {});
-        process.exit(1);
     } finally {
         releaseCrawlLock(crawlerDir, lockToken);
         await prisma.$disconnect();
     }
+    process.exit(exitCode);
 }
 
 run();

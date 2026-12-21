@@ -742,7 +742,20 @@ def parse_lldp_neighbors_detail(
         desc_match = re.search(r"System Description:\s*([^\n\r]+)", block, re.IGNORECASE)
         platform = desc_match.group(1).strip() if desc_match else ""
 
-        is_ap = any(k in platform.lower() for k in ["aironet", "access point", "ap-cos"])
+        # Identify wireless APs & IP phones (Cisco Aironet/Catalyst, Aruba AP-515/535/635/etc., Meraki MR)
+        # so they are recorded for AP->Switchport mapping without being queued for switch SSH crawling.
+        plat_l = platform.lower()
+        host_l = dest_host.lower()
+        caps_u = {c.upper() for c in capabilities}
+        is_ap = (
+            any(k in plat_l for k in [
+                "aironet", "access point", "ap-cos", "arubaos", "aruba", "instant",
+                "meraki mr", "wireless", "wlan", "phone", "polycom", "avaya", "mitel"
+            ])
+            or any(c in caps_u for c in ["W", "WLAN", "T", "TELEPHONE"])
+            or bool(re.search(r"(?:^|[-_])(?:ap|mr\d{2}|505|515|535|555|615|635|655|305|315|325|335)(?:$|[-_])", host_l))
+            or bool(re.match(r"^[0-9a-f]{2}(?::[0-9a-f]{2}){5}-", host_l))
+        )
 
         neighbors.append(CDPNeighbor(
             destination_host=dest_host,

@@ -394,7 +394,8 @@ class DatabaseManager:
             conn.commit()
 
         # Also export standalone JSON archive file (pass in-memory devices so eigrp_neighbors & alias_ips are preserved)
-        self.export_snapshot_json(snapshot_id, reseed_points=reseed_points, devices_override=devices)
+        all_snapshot_devices = list(reachable_devices) + list(unreachable_devices) + list(unverified_devices)
+        self.export_snapshot_json(snapshot_id, reseed_points=reseed_points, devices_override=all_snapshot_devices)
         return snapshot_id
 
     def export_snapshot_json(
