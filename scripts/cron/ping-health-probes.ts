@@ -1,4 +1,8 @@
-import "dotenv/config";
+import dotenv from "dotenv";
+dotenv.config();
+import { hydrateEncryptedEnv } from "../../src/lib/env-cipher";
+hydrateEncryptedEnv();
+
 import { runPeriodicHealthSweep } from '../../src/lib/vpn-ping-service';
 import { prisma } from '../../src/lib/prisma';
 
