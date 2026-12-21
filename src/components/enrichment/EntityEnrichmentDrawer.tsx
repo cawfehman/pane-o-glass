@@ -395,16 +395,27 @@ export function EntityEnrichmentDrawer({
                                         <User className="w-3.5 h-3.5 text-indigo-400" />
                                         Cisco ISE Identity &amp; Device Profile
                                     </h4>
-                                    {ise?.found && (
-                                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border flex items-center gap-1 ${
-                                            ise.authStatus === "PASSED"
-                                                ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
-                                                : "bg-rose-500/15 text-rose-300 border-rose-500/35"
-                                        }`}>
-                                            {ise.authStatus === "PASSED" ? <ShieldCheck className="w-3 h-3" /> : <ShieldAlert className="w-3 h-3" />}
-                                            {ise.authStatus}
-                                        </span>
-                                    )}
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                        {ise?.found && ise.isLegacyTls && (
+                                            <span
+                                                className="px-2 py-0.5 rounded-full text-[10px] font-bold border flex items-center gap-1 bg-rose-500/20 text-rose-200 border-rose-500/50"
+                                                title="This endpoint authenticated over EAP using a deprecated TLS version (< 1.2)"
+                                            >
+                                                <AlertTriangle className="w-3 h-3 text-rose-400" />
+                                                Legacy {ise.tlsVersion || "TLS < 1.2"}
+                                            </span>
+                                        )}
+                                        {ise?.found && (
+                                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border flex items-center gap-1 ${
+                                                ise.authStatus === "PASSED"
+                                                    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                                                    : "bg-rose-500/15 text-rose-300 border-rose-500/35"
+                                            }`}>
+                                                {ise.authStatus === "PASSED" ? <ShieldCheck className="w-3 h-3" /> : <ShieldAlert className="w-3 h-3" />}
+                                                {ise.authStatus}
+                                            </span>
+                                        )}
+                                    </div>
                                 </div>
                                 {ise?.found ? (
                                     <div className="grid grid-cols-2 gap-2 text-xs font-mono">
@@ -421,6 +432,25 @@ export function EntityEnrichmentDrawer({
                                                 <div className="text-[10px] text-slate-500 font-sans">Hardware / OS</div>
                                                 <div className="text-slate-200 truncate">
                                                     {[ise.hardwareManufacturer, ise.hardwareModel, ise.osVersion].filter(Boolean).join(" • ")}
+                                                </div>
+                                            </div>
+                                        )}
+                                        {ise.tlsVersion && (
+                                            <div className={`p-2 rounded-lg border col-span-2 ${
+                                                ise.isLegacyTls
+                                                    ? "bg-rose-950/50 border-rose-700/60"
+                                                    : "bg-slate-900/90 border-slate-800/80"
+                                            }`}>
+                                                <div className={`text-[10px] font-sans flex items-center justify-between ${
+                                                    ise.isLegacyTls ? "text-rose-300 font-semibold" : "text-slate-500"
+                                                }`}>
+                                                    <span>EAP TLS Protocol</span>
+                                                    {ise.isLegacyTls && <span className="uppercase tracking-wider">Deprecated (&lt; TLS 1.2)</span>}
+                                                </div>
+                                                <div className={`truncate mt-0.5 ${ise.isLegacyTls ? "text-rose-200 font-bold" : "text-slate-200"}`}>
+                                                    {ise.tlsVersion}
+                                                    {ise.tlsCipher ? ` • ${ise.tlsCipher}` : ""}
+                                                    {ise.eapTunnel ? ` (${ise.eapTunnel})` : ""}
                                                 </div>
                                             </div>
                                         )}

@@ -34,6 +34,31 @@ export async function resolveIpHostname(ip: string): Promise<string | null> {
     }
 }
 
+export function normalizeTlsVersion(raw?: string | null): string | null {
+    if (!raw) return null;
+    const cleaned = String(raw).trim();
+    if (!cleaned || cleaned === "N/A" || cleaned === "Unknown" || cleaned === "None") return null;
+    return cleaned;
+}
+
+export function isLegacyTlsVersion(raw?: string | null): boolean {
+    const ver = normalizeTlsVersion(raw);
+    if (!ver) return false;
+    const lower = ver.toLowerCase().replace(/\s+/g, "");
+    if (lower.includes("1.2") || lower.includes("1.3") || lower.includes("tlsv12") || lower.includes("tlsv13")) {
+        return false;
+    }
+    return (
+        lower.includes("ssl") ||
+        lower.includes("1.0") ||
+        lower.includes("1.1") ||
+        lower === "tlsv1" ||
+        lower === "tls1" ||
+        lower === "tlsv10" ||
+        lower === "tlsv11"
+    );
+}
+
 export function parseCalledStationId(calledStationId: string, fallbackApName: string = "N/A") {
     let ssid = "N/A";
     let apName = fallbackApName;
@@ -489,6 +514,11 @@ export async function fetchIseSession(query: string) {
                 }
             }
 
+            const rawTlsVersion = normalizeTlsVersion(otherAttrs['TLSVersion'] || otherAttrs['TLS-Version'] || sessionNode.tls_version?._ || sessionNode.tls_version || sessionNode.tlsVersion || null);
+            const rawTlsCipher = normalizeTlsVersion(otherAttrs['TLSCipher'] || otherAttrs['TLS-Cipher'] || sessionNode.tls_cipher?._ || sessionNode.tls_cipher || sessionNode.tlsCipher || null);
+            const rawEapTunnel = normalizeTlsVersion(otherAttrs['EapTunnel'] || otherAttrs['EAP-Tunnel'] || sessionNode.eap_tunnel?._ || sessionNode.eap_tunnel || null);
+            const isLegacyTls = isPassiveId ? false : isLegacyTlsVersion(rawTlsVersion);
+
             return {
                 user_name: sessionNode.user_name?._ || sessionNode.user_name || sessionNode.userName,
                 calling_station_id: rawCallingStationId,
@@ -511,6 +541,10 @@ export async function fetchIseSession(query: string) {
                 authorization_rule: sessionNode.authorization_rule?._ || sessionNode.authorization_rule || sessionNode.authorizationRule || (isPassiveId ? "PassiveID_Domain_Logon" : "Unknown"),
                 authentication_method: isPassiveId ? "Passive Identity (AD DC Event 4624)" : (sessionNode.authentication_method?._ || sessionNode.authentication_method || sessionNode.authenticationMethod || "Unknown"),
                 authentication_protocol: isPassiveId ? "Kerberos / Active Directory Logon" : (sessionNode.authentication_protocol?._ || sessionNode.authentication_protocol || sessionNode.authenticationProtocol || "Unknown"),
+                tls_version: isPassiveId ? null : rawTlsVersion,
+                tls_cipher: isPassiveId ? null : rawTlsCipher,
+                eap_tunnel: isPassiveId ? null : rawEapTunnel,
+                is_legacy_tls: isLegacyTls,
                 vlan: sessionNode.vlan?._ || sessionNode.vlan || "Unknown",
                 security_group: formattedSgt,
                 sgt_name: sgtName,

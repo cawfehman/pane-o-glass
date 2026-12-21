@@ -10,6 +10,7 @@ import { QueryHeader } from "@/components/queries/QueryHeader";
 import ConnectionPath from "@/components/ise/ConnectionPath";
 import EnrichedEndpointCard from "@/components/ise/EnrichedEndpointCard";
 import AuthHistoryTimeline from "@/components/ise/AuthHistoryTimeline";
+import LegacyTlsComplianceTab from "@/components/ise/LegacyTlsComplianceTab";
 import { isBooleanQuery, matchIseItemWithQuery } from "@/lib/booleanQueryParser";
 import { SmartSearchBar } from "@/components/common/SmartSearchBar";
 
@@ -20,7 +21,7 @@ export default function CiscoIsePage() {
     const [historyResult, setHistoryResult] = useState<any>(null);
     const [discoveryResult, setDiscoveryResult] = useState<any>(null);
     const [selectedHistoricalEvent, setSelectedHistoricalEvent] = useState<any>(null);
-    const [activeTab, setActiveTab] = useState<"dashboard" | "triage" | "sites" | "references">("dashboard");
+    const [activeTab, setActiveTab] = useState<"dashboard" | "triage" | "legacy-tls" | "sites" | "references">("dashboard");
     const [error, setError] = useState("");
     
     // RBAC state
@@ -404,6 +405,7 @@ export default function CiscoIsePage() {
                     {([
                         { id: 'dashboard', label: 'Operations Center' },
                         { id: 'triage', label: endpointResult || discoveryResult ? 'Endpoint Triage (Active)' : 'Endpoint Triage' },
+                        { id: 'legacy-tls', label: 'Legacy TLS (< 1.2)' },
                         { id: 'sites', label: 'Site Directory' },
                         { id: 'references', label: 'Reference & Dictionaries' }
                     ] as const).map(tab => (
@@ -1152,6 +1154,16 @@ export default function CiscoIsePage() {
                             </div>
                         )}
                     </div>
+                )}
+
+                {/* 5. LEGACY TLS (< 1.2) COMPLIANCE TAB */}
+                {activeTab === "legacy-tls" && (
+                    <LegacyTlsComplianceTab
+                        onTriageEndpoint={(identifier) => {
+                            setQuery(identifier);
+                            handleSearch(undefined, identifier);
+                        }}
+                    />
                 )}
 
             </div>

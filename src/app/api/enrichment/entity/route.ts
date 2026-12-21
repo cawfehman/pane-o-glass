@@ -139,6 +139,10 @@ export async function GET(request: NextRequest) {
                         nasIdentifier: first.nas_identifier || null,
                         vlan: first.vlan || null,
                         ssid: first.wlan_ssid || null,
+                        tlsVersion: first.tls_version || null,
+                        tlsCipher: first.tls_cipher || null,
+                        eapTunnel: first.eap_tunnel || null,
+                        isLegacyTls: Boolean(first.is_legacy_tls),
                         failureReason: first.failure_reason || null
                     };
                 } else {

@@ -22,7 +22,8 @@ import {
     Shield,
     Key,
     Clock,
-    Lock
+    Lock,
+    AlertTriangle
 } from "lucide-react";
 
 interface ConnectionPathProps {
@@ -42,6 +43,10 @@ interface ConnectionPathProps {
         authorization_rule?: string;
         authentication_method?: string;
         authentication_protocol?: string;
+        tls_version?: string | null;
+        tls_cipher?: string | null;
+        eap_tunnel?: string | null;
+        is_legacy_tls?: boolean;
         identity_group?: string;
         access_point_name?: string;
         wlan_ssid?: string;
@@ -112,6 +117,13 @@ export default function ConnectionPath({ session, onNodeSelect }: ConnectionPath
     const isPass = session.status !== false;
     const isPassive = Boolean(session.is_passive_identity || session.session_type === 'PASSIVE_ID');
     const hasVectraAlert = vectraData && (vectraData.t_score > 50 || vectraData.c_score > 50);
+    const tlsVerLower = (session.tls_version || "").toLowerCase().replace(/\s+/g, "");
+    const isLegacyTls = !isPassive && Boolean(
+        session.is_legacy_tls ||
+        (tlsVerLower && !tlsVerLower.includes("1.2") && !tlsVerLower.includes("1.3") && (
+            tlsVerLower.includes("ssl") || tlsVerLower.includes("1.0") || tlsVerLower.includes("1.1") || tlsVerLower === "tlsv1"
+        ))
+    );
     const isWireless = !isPassive && Boolean((session.wlan_ssid && session.wlan_ssid !== "N/A") || session.wlcTelemetry?.found);
     const wlc = session.wlcTelemetry;
 
@@ -246,7 +258,8 @@ export default function ConnectionPath({ session, onNodeSelect }: ConnectionPath
                 id: 'endpoint',
                 label: endpointLabel,
                 sub: endpointSub,
-                status: hasVectraAlert ? 'warning' : 'success',
+                status: hasVectraAlert ? 'danger' : (isLegacyTls ? 'warning' : 'success'),
+                warningPill: isLegacyTls ? `Legacy ${session.tls_version || "TLS < 1.2"}` : null,
                 icon: renderEndpointIcon(),
                 details: {
                     title: "Client Endpoint Telemetry",
@@ -258,6 +271,15 @@ export default function ConnectionPath({ session, onNodeSelect }: ConnectionPath
                         { label: "Hardware Model", value: session.hardware_model || "N/A" },
                         { label: "Operating System", value: session.os_version || "N/A" },
                         { label: "VLAN", value: session.vlan || "Default" },
+                        ...(session.tls_version ? [
+                            {
+                                label: "EAP TLS Version",
+                                value: isLegacyTls ? `${session.tls_version} (LEGACY < 1.2)` : session.tls_version
+                            }
+                        ] : []),
+                        ...(session.tls_cipher ? [
+                            { label: "EAP TLS Cipher", value: session.tls_cipher }
+                        ] : []),
                         ...(rfExp && rfExp.grade !== "NO_RF_DATA" ? [
                             { label: "30d RF Experience", value: `${rfExp.grade} (Avg ${rfExp.avgRssi} dBm, Min ${rfExp.minRssi} dBm, ${rfExp.uniqueAps} APs)` }
                         ] : [])
@@ -507,11 +529,32 @@ export default function ConnectionPath({ session, onNodeSelect }: ConnectionPath
                             <span className="text-[0.7rem] text-text-muted text-center max-w-[120px] overflow-hidden text-ellipsis whitespace-nowrap mt-0.5">
                                 {node.sub}
                             </span>
+                            {node.warningPill && (
+                                <span
+                                    className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[0.65rem] font-bold bg-rose-500/20 text-rose-200 border border-rose-500/50 whitespace-nowrap"
+                                    title="Deprecated EAP TLS protocol (< TLS 1.2) detected on this endpoint"
+                                >
+                                    <AlertTriangle className="w-3 h-3 text-rose-400 shrink-0" />
+                                    {node.warningPill}
+                                </span>
+                            )}
                         </div>
                     );
                 })}
             </div>
             
+            {/* Exception-Only Legacy EAP TLS (< 1.2) Alert Banner */}
+            {isLegacyTls && (
+                <div className="p-3 bg-rose-500/10 rounded-lg border border-rose-500/30 flex items-center gap-3">
+                    <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0" />
+                    <span className="text-xs text-rose-200">
+                        <strong>Legacy EAP TLS Detected ({session.tls_version || "< TLS 1.2"}):</strong> This endpoint authenticated using a deprecated TLS protocol
+                        {session.tls_cipher ? <> with cipher <code className="font-mono text-rose-100">{session.tls_cipher}</code></> : null}.
+                        Upgrade endpoint supplicant / firmware to TLS 1.2+ before disabling legacy TLS in Cisco ISE.
+                    </span>
+                </div>
+            )}
+
             {/* Failure Break Indicator */}
             {!isPass && (
                 <div className="p-3 bg-red-500/10 rounded-lg border border-red-500/20 flex items-center gap-3">
