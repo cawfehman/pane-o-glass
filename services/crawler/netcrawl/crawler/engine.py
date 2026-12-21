@@ -917,6 +917,40 @@ class NetworkCrawler:
                                 if not neighbor_ip:
                                     continue
 
+                                # Check if device is explicitly excluded from SSH/Telnet crawl (track-only mode)
+                                ov_entry = (
+                                    self.device_overrides.get(neighbor_host.lower())
+                                    or self.device_overrides.get(raw_dest_host.lower())
+                                    or self.device_overrides.get(neighbor_ip)
+                                )
+                                if ov_entry and ov_entry.get("excludeFromCrawl"):
+                                    if neighbor_host.lower() not in self.visited_hosts and neighbor_ip not in self.visited_ips:
+                                        self.visited_hosts.add(neighbor_host.lower())
+                                        self.visited_ips.add(neighbor_ip)
+                                        ex_site_info = parse_site_info(neighbor_host, self.hostname_regex) or device.site_info
+                                        ex_intf = device.interfaces.get(neighbor.local_interface)
+                                        ex_desc = ex_intf.description if ex_intf else None
+                                        ex_desc_str = f" [{ex_desc}]" if ex_desc else ""
+                                        ex_plat = neighbor_plat or ""
+                                        ex_role = (
+                                            DeviceRole.ROUTER
+                                            if any(k in ex_plat.lower() for k in ["isr", "asr", "router", "cr0"])
+                                            else DeviceRole.L2_SWITCH
+                                        )
+                                        self.unverified_devices.append(Device(
+                                            hostname=neighbor_host,
+                                            ip_address=neighbor_ip,
+                                            platform=ex_plat,
+                                            role=ex_role,
+                                            status=DeviceStatus.UNVERIFIED,
+                                            failure_reason="Excluded from crawl (tracked only)",
+                                            discovered_via=f"{device.hostname} ({neighbor.local_interface} -> {neighbor.remote_interface}){ex_desc_str}",
+                                            hop_distance=current_hop + 1,
+                                            site_info=ex_site_info,
+                                        ))
+                                        self._notify("info", f"Skipping SSH/Telnet crawl for excluded device '{neighbor_host}' ({neighbor_ip}) — kept tracked in inventory.")
+                                    continue
+
                                 if (
                                     neighbor_ip not in self.visited_ips
                                     and neighbor_ip not in self.queued_targets

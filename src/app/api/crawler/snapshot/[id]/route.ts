@@ -474,7 +474,8 @@ export async function GET(
                 portOverride: override?.portOverride || null,
                 overrideReason: override?.reason || null,
                 excludeFromTopology: override ? override.excludeFromTopology : false,
-                excludeFromFailures: override ? override.excludeFromFailures : false
+                excludeFromFailures: override ? override.excludeFromFailures : false,
+                excludeFromCrawl: override ? Boolean(override.excludeFromCrawl) : false
             };
         });
 

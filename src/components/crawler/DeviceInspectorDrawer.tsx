@@ -271,6 +271,7 @@ export default function DeviceInspectorDrawer({
     const [targetPort, setTargetPort] = useState("");
     const [overrideReason, setOverrideReason] = useState("");
     const [excludeFromTopology, setExcludeFromTopology] = useState(false);
+    const [excludeFromCrawl, setExcludeFromCrawl] = useState(false);
     const [cleanupEmptySite, setCleanupEmptySite] = useState(true);
     const [savingOverride, setSavingOverride] = useState(false);
     const [overrideSuccess, setOverrideSuccess] = useState<string | null>(null);
@@ -399,6 +400,7 @@ export default function DeviceInspectorDrawer({
         setTargetPort(device.portOverride ? String(device.portOverride) : "");
         setOverrideReason(device.overrideReason || "");
         setExcludeFromTopology(Boolean(device.excludeFromTopology));
+        setExcludeFromCrawl(Boolean(device.excludeFromCrawl));
         setCleanupEmptySite(true);
         setOverrideSuccess(null);
         setOverrideError(null);
@@ -428,6 +430,7 @@ export default function DeviceInspectorDrawer({
                     portOverride: targetPort ? parseInt(targetPort, 10) : null,
                     reason: overrideReason.trim() || "Manual node governance override",
                     excludeFromTopology,
+                    excludeFromCrawl,
                     cleanupEmptySite,
                     formerSite: device.site || siteCode
                 })
@@ -802,6 +805,19 @@ export default function DeviceInspectorDrawer({
                             </div>
                         </div>
                     </div>
+
+                    {/* Exclude from crawl (track only) option */}
+                    <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+                        <input
+                            type="checkbox"
+                            checked={excludeFromCrawl}
+                            onChange={(e) => setExcludeFromCrawl(e.target.checked)}
+                            className="w-4 h-4 accent-cyan-500 rounded bg-slate-900 border-slate-700 cursor-pointer"
+                        />
+                        <span className="text-[11px]">
+                            Exclude from Crawl (keep tracked in inventory &amp; topology, skip SSH/Telnet attempts)
+                        </span>
+                    </label>
 
                     {/* Exclude from topology option */}
                     <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">

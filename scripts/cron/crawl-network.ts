@@ -201,6 +201,7 @@ async function run() {
             siteOverride: ov.siteOverride || null,
             idfOverride: ov.idfOverride || null,
             roleOverride: ov.roleOverride || null,
+            excludeFromCrawl: Boolean(ov.excludeFromCrawl),
         };
         if (ov.hostname) deviceOverridesMap[ov.hostname.toLowerCase()] = entry;
         if (ov.ipAddress) deviceOverridesMap[ov.ipAddress] = entry;

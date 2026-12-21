@@ -44,6 +44,7 @@ async function ensureOverrideSchema() {
         await prisma.$executeRawUnsafe(`ALTER TABLE "CrawlerDeviceOverride" ADD COLUMN IF NOT EXISTS "reason" TEXT`);
         await prisma.$executeRawUnsafe(`ALTER TABLE "CrawlerDeviceOverride" ADD COLUMN IF NOT EXISTS "excludeFromTopology" BOOLEAN DEFAULT false`);
         await prisma.$executeRawUnsafe(`ALTER TABLE "CrawlerDeviceOverride" ADD COLUMN IF NOT EXISTS "excludeFromFailures" BOOLEAN DEFAULT false`);
+        await prisma.$executeRawUnsafe(`ALTER TABLE "CrawlerDeviceOverride" ADD COLUMN IF NOT EXISTS "excludeFromCrawl" BOOLEAN DEFAULT false`);
         await prisma.$executeRawUnsafe(`ALTER TABLE "CrawlerDeviceOverride" ADD COLUMN IF NOT EXISTS "createdBy" TEXT`);
         await prisma.$executeRawUnsafe(`ALTER TABLE "CrawlerDeviceOverride" ADD COLUMN IF NOT EXISTS "credentialProfile" TEXT`);
         await prisma.$executeRawUnsafe(`ALTER TABLE "CrawlerDeviceOverride" ADD COLUMN IF NOT EXISTS "protocolOverride" TEXT`);
@@ -123,13 +124,14 @@ export async function POST(request: NextRequest) {
             ? (body.portOverride ? Number(body.portOverride) : null)
             : undefined;
 
-        const isSiteIdfEdit = Boolean(siteOverride || idfOverride || roleOverride || credentialProfile || protocolOverride || portOverride);
+        const isSiteIdfEdit = Boolean(siteOverride || idfOverride || roleOverride || credentialProfile || protocolOverride || portOverride || body.excludeFromCrawl !== undefined);
 
         const defaultTag = isSiteIdfEdit ? "CUSTOM" : "VENDOR_MANAGED";
         const tag = (body.tag || defaultTag).toUpperCase();
         const reason = body.reason || body.notes || (isSiteIdfEdit ? "Non-standard naming convention override" : null);
         const excludeFromTopology = body.excludeFromTopology !== undefined ? Boolean(body.excludeFromTopology) : false;
         const excludeFromFailures = body.excludeFromFailures !== undefined ? Boolean(body.excludeFromFailures) : false;
+        const excludeFromCrawl = body.excludeFromCrawl !== undefined ? Boolean(body.excludeFromCrawl) : false;
         const username = session?.user?.name || (session?.user as any)?.username || "admin";
         const clientIp = request.headers.get("x-forwarded-for")?.split(",")[0] || "internal";
 
@@ -155,6 +157,7 @@ export async function POST(request: NextRequest) {
                     reason,
                     excludeFromTopology,
                     excludeFromFailures,
+                    excludeFromCrawl,
                     createdBy: username
                 },
                 update: {
@@ -170,6 +173,7 @@ export async function POST(request: NextRequest) {
                     reason,
                     excludeFromTopology: body.excludeFromTopology !== undefined ? Boolean(body.excludeFromTopology) : undefined,
                     excludeFromFailures: body.excludeFromFailures !== undefined ? Boolean(body.excludeFromFailures) : undefined,
+                    excludeFromCrawl: body.excludeFromCrawl !== undefined ? Boolean(body.excludeFromCrawl) : undefined,
                     createdBy: username
                 }
             });
