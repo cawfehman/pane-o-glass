@@ -41,6 +41,7 @@ export interface AtlasNode {
     isHub?: boolean;
     isRemoteWan?: boolean;
     isPeerAnchor?: boolean;
+    isAp?: boolean;
     drillTarget?: MapScope;
     // Summary stats
     siteCount: number;
@@ -764,6 +765,7 @@ export function buildScopedAtlasGraph(
             const st = detectSwitchStack(d);
             const col = idx % cols;
             const row = Math.floor(idx / cols);
+            const isApNode = Boolean(d.isAp || d.role === "Access Point");
             nodes.push({
                 id: `sw:${d.canonicalHostname}`,
                 kind: "switch",
@@ -772,9 +774,10 @@ export function buildScopedAtlasGraph(
                 x: 120 + col * 270,
                 y: 130 + row * 145,
                 width: 235,
-                height: 96,
+                height: isApNode ? 76 : 96,
                 isHub: d.role === "Router" || d.role === "L3 Switch",
-                drillTarget: { level: "switch", hostname: d.canonicalHostname, siteCode: scope.siteCode, idfCode: scope.idfCode, parentGroupKey: pGroupKey, parentGroupLabel: pGroupLabel },
+                isAp: isApNode,
+                drillTarget: isApNode ? undefined : { level: "switch", hostname: d.canonicalHostname, siteCode: scope.siteCode, idfCode: scope.idfCode, parentGroupKey: pGroupKey, parentGroupLabel: pGroupLabel },
                 siteCount: 1,
                 closetCount: 1,
                 switchCount: 1,
@@ -910,16 +913,20 @@ export function buildScopedAtlasGraph(
                 const angle = (idx / Math.max(neighbors.length, 1)) * Math.PI * 2 - Math.PI / 2;
                 const nbSt = detectSwitchStack(nb);
                 const nbG = siteToGroup.get(nb._site);
+                const nbIsAp = Boolean(nb.isAp || nb.role === "Access Point");
                 nodes.push({
                     id: `sw:${nb.canonicalHostname}`,
                     kind: "switch",
                     label: nb.canonicalHostname,
-                    sublabel: `${nb._site}/${nb._idf} • ${nb.ipAddress || "No IP"}`,
+                    sublabel: nbIsAp
+                        ? `Wireless AP • ${nb.ipAddress || "No IP"}`
+                        : `${nb._site}/${nb._idf} • ${nb.ipAddress || "No IP"}`,
                     x: Math.round(centerX + Math.cos(angle) * radiusX - 115),
-                    y: Math.round(centerY + Math.sin(angle) * radiusY - 46),
+                    y: Math.round(centerY + Math.sin(angle) * radiusY - (nbIsAp ? 38 : 46)),
                     width: 230,
-                    height: 92,
-                    drillTarget: { level: "switch", hostname: nb.canonicalHostname, siteCode: nb._site, idfCode: nb._idf, parentGroupKey: nbG?.groupKey, parentGroupLabel: nbG?.groupLabel },
+                    height: nbIsAp ? 76 : 92,
+                    isAp: nbIsAp,
+                    drillTarget: nbIsAp ? undefined : { level: "switch", hostname: nb.canonicalHostname, siteCode: nb._site, idfCode: nb._idf, parentGroupKey: nbG?.groupKey, parentGroupLabel: nbG?.groupLabel },
                     siteCount: 1,
                     closetCount: 1,
                     switchCount: 1,

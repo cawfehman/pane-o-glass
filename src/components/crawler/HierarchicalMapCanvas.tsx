@@ -27,7 +27,8 @@ import {
     Bookmark,
     ChevronDown,
     Trash2,
-    Plus
+    Plus,
+    Wifi
 } from "lucide-react";
 import {
     MapScope,
@@ -908,6 +909,7 @@ export default function HierarchicalMapCanvas({
                             const isPeer = node.isPeerAnchor;
                             const isRemote = node.isRemoteWan;
 
+                            const isAp = Boolean(node.isAp || node.role === "Access Point");
                             const borderColor = isSelected
                                 ? "#38bdf8"
                                 : isPeer
@@ -918,12 +920,16 @@ export default function HierarchicalMapCanvas({
                                 ? "#f59e0b"
                                 : node.kind === "switch" && node.unreachableCount > 0
                                 ? "#ef4444"
+                                : isAp
+                                ? "#fb923c"
                                 : "#334155";
 
                             const fillColor = isPeer
                                 ? "rgba(15, 23, 42, 0.78)"
                                 : isRemote
                                 ? "rgba(12, 74, 110, 0.35)"
+                                : isAp
+                                ? (node.unreachableCount > 0 ? "rgba(69, 10, 10, 0.72)" : "rgba(30, 27, 24, 0.92)")
                                 : node.isHub
                                 ? "rgba(30, 41, 59, 0.95)"
                                 : "rgba(15, 23, 42, 0.92)";
@@ -947,15 +953,15 @@ export default function HierarchicalMapCanvas({
                                     <rect
                                         width={node.width}
                                         height={node.height}
-                                        rx={14}
+                                        rx={isAp ? Math.round(node.height / 2) : 14}
                                         fill={fillColor}
                                         stroke={borderColor}
-                                        strokeWidth={isSelected ? 2.4 : node.isHub ? 2 : 1.3}
+                                        strokeWidth={isSelected ? 2.4 : node.isHub ? 2 : 1.4}
                                         strokeDasharray={isPeer || isRemote ? "6 4" : undefined}
                                     />
 
                                     <foreignObject width={node.width} height={node.height} className="pointer-events-none">
-                                        <div className="w-full h-full p-3 flex flex-col justify-between text-left select-none">
+                                        <div className={`w-full h-full ${isAp ? "px-5 py-2.5" : "p-3"} flex flex-col justify-between text-left select-none`}>
                                             {/* Top row: Icon + Label + Drill/Inspect button */}
                                             <div className="flex items-start justify-between gap-2">
                                                 <div className="flex items-center gap-1.5 min-w-0">
@@ -970,7 +976,9 @@ export default function HierarchicalMapCanvas({
                                                     ) : node.kind === "idf" ? (
                                                         <Layers className="w-4 h-4 text-cyan-400 shrink-0" />
                                                     ) : node.kind === "switch" ? (
-                                                        <Server className="w-4 h-4 text-emerald-400 shrink-0" />
+                                                        isAp
+                                                            ? <Wifi className={`w-4 h-4 shrink-0 ${node.unreachableCount > 0 ? "text-rose-400" : "text-orange-400"}`} />
+                                                            : <Server className="w-4 h-4 text-emerald-400 shrink-0" />
                                                     ) : (
                                                         <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                                                     )}
@@ -1015,13 +1023,21 @@ export default function HierarchicalMapCanvas({
                                             {!isPeer && (
                                                 <div className="flex items-center justify-between gap-1 text-[10px] font-mono">
                                                     <div className="flex items-center gap-1.5">
-                                                        <span className="text-emerald-400 font-semibold">
-                                                            {node.reachableCount} up
-                                                        </span>
-                                                        {node.unreachableCount > 0 && (
-                                                            <span className="text-rose-400">
-                                                                {node.unreachableCount} down
+                                                        {isAp ? (
+                                                            <span className={`font-semibold ${node.unreachableCount > 0 ? "text-rose-400" : "text-emerald-400"}`}>
+                                                                {node.unreachableCount > 0 ? "AP • offline" : "AP • online"}
                                                             </span>
+                                                        ) : (
+                                                            <>
+                                                                <span className="text-emerald-400 font-semibold">
+                                                                    {node.reachableCount} up
+                                                                </span>
+                                                                {node.unreachableCount > 0 && (
+                                                                    <span className="text-rose-400">
+                                                                        {node.unreachableCount} down
+                                                                    </span>
+                                                                )}
+                                                            </>
                                                         )}
                                                         {node.stackSize && (
                                                             <span className="px-1 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30">

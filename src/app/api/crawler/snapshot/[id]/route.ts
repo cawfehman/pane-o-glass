@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import fs from "fs";
+import path from "path";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasPermission } from "@/app/actions/permissions";
@@ -341,12 +343,38 @@ export async function GET(
             }
         }
 
-        // Fetch overrides
+        // Fetch overrides + active wireless AP telemetry (Aruba/Cisco/Meraki) to classify & validate AP nodes
         let overrides: any[] = [];
+        const activeApNames = new Set<string>();
         try {
-            overrides = await prisma.crawlerDeviceOverride.findMany();
+            const [ovRows, recentWirelessAps] = await Promise.all([
+                prisma.crawlerDeviceOverride.findMany().catch(() => []),
+                prisma.crawlerIpSighting.findMany({
+                    where: {
+                        recordType: "WIRELESS",
+                        seenAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
+                        accessSwitch: { not: null }
+                    },
+                    distinct: ["accessSwitch"],
+                    select: { accessSwitch: true }
+                }).catch(() => [])
+            ]);
+            overrides = ovRows;
+            for (const row of recentWirelessAps) {
+                if (row.accessSwitch) activeApNames.add(row.accessSwitch.trim().toLowerCase());
+            }
+            // Also include live Aruba AP directory written every 30m by sync-wlc-clients
+            const apDirPath = path.join(process.cwd(), "services", "crawler", "data", "ap-mac-directory.json");
+            if (fs.existsSync(apDirPath)) {
+                const rawDir = JSON.parse(fs.readFileSync(apDirPath, "utf-8"));
+                const entries = Array.isArray(rawDir?.aps) ? rawDir.aps : (Array.isArray(rawDir) ? rawDir : Object.values(rawDir || {}));
+                for (const entry of entries as any[]) {
+                    const n = String(entry?.apName || entry?.name || "").trim().toLowerCase();
+                    if (n) activeApNames.add(n);
+                }
+            }
         } catch (e) {
-            console.warn("Could not query crawler overrides:", e);
+            console.warn("Could not query crawler overrides / AP directory:", e);
         }
         const overrideMap = new Map<string, any>();
         for (const ov of overrides) {
@@ -449,8 +477,32 @@ export async function GET(
                 }
             }
 
+            // Correlate AP identity & live status against 30-min Aruba/Cisco/Meraki wireless telemetry
+            const hostLower = String(d.hostname || "").trim().toLowerCase();
+            const platLower = String(cdpPlatform || d.platform || "").toLowerCase();
+            const matchedLiveAp = activeApNames.has(hostLower) || activeApNames.has(canon.toLowerCase());
+            const looksLikeAp = matchedLiveAp
+                || role === "Access Point"
+                || /(?:^|[-_])(?:ap|mr\d{2}|505|515|535|555|615|635|655|305|315|325|335)(?:$|[-_])/i.test(hostLower)
+                || /^[0-9a-f]{2}(?::[0-9a-f]{2}){5}-/i.test(hostLower)
+                || /(?:aruba|aironet|access point|ap-cos|meraki mr)/i.test(platLower);
+
+            let effectiveStatus = d.status;
+            let effectiveFailureReason = (d as any).failureReason ?? null;
+            if (looksLikeAp) {
+                role = override?.roleOverride || "Access Point";
+                if (matchedLiveAp && effectiveStatus !== "REACHABLE") {
+                    effectiveStatus = "REACHABLE";
+                    effectiveFailureReason = null;
+                }
+            }
+
             return {
                 ...d,
+                status: effectiveStatus,
+                failureReason: effectiveFailureReason,
+                isAp: looksLikeAp,
+                apLiveVerified: matchedLiveAp,
                 site,
                 idf,
                 role,

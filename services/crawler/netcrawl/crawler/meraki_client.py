@@ -514,8 +514,11 @@ class MerakiCrawlerEnricher:
                         mgmt_ip = matched_meraki.get("lanIp") or mgmt_ip
                         platform_str = f"Meraki {matched_meraki.get('model', '')}".strip()
 
-                    is_ap = any(k in platform_str.upper() for k in ("MR", "AIR-", "AP", "C91")) or (
-                        matched_meraki and matched_meraki.get("productType") == "wireless"
+                    is_ap = (
+                        any(k in platform_str.upper() for k in ("MR", "AIR-", "AP", "C91", "ARUBA", "WLAN", "ACCESS POINT"))
+                        or bool(re.search(r"(?:^|[-_])(?:ap|mr\d{2}|505|515|535|555|615|635|655|305|315|325|335)(?:$|[-_])", dev_id, re.IGNORECASE))
+                        or bool(re.match(r"^[0-9a-f]{2}(?::[0-9a-f]{2}){5}-", dev_id, re.IGNORECASE))
+                        or bool(matched_meraki and matched_meraki.get("productType") == "wireless")
                     )
                     if dev_id:
                         cdp_neighbors.append(
@@ -542,8 +545,11 @@ class MerakiCrawlerEnricher:
                         mgmt_ip = matched_meraki.get("lanIp") or mgmt_ip
                         sys_desc = f"Meraki {matched_meraki.get('model', '')}".strip()
 
-                    is_ap = any(k in sys_desc.upper() for k in ("MR", "AIR-", "WIRELESS AP")) or (
-                        matched_meraki and matched_meraki.get("productType") == "wireless"
+                    is_ap = (
+                        any(k in sys_desc.upper() for k in ("MR", "AIR-", "WIRELESS AP", "ACCESS POINT", "ARUBA", "WLAN"))
+                        or bool(re.search(r"(?:^|[-_])(?:ap|mr\d{2}|505|515|535|555|615|635|655|305|315|325|335)(?:$|[-_])", sys_name, re.IGNORECASE))
+                        or bool(re.match(r"^[0-9a-f]{2}(?::[0-9a-f]{2}){5}-", sys_name, re.IGNORECASE))
+                        or bool(matched_meraki and matched_meraki.get("productType") == "wireless")
                     )
                     if sys_name:
                         lldp_neighbors.append(
