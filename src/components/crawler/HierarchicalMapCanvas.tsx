@@ -20,7 +20,10 @@ import {
     ExternalLink,
     Globe,
     Star,
-    SlidersHorizontal
+    SlidersHorizontal,
+    Lock,
+    Unlock,
+    Share2
 } from "lucide-react";
 import {
     MapScope,
@@ -67,8 +70,28 @@ export default function HierarchicalMapCanvas({
 
     // Per-scope saved offsets map: scopeKey -> { nodeId -> { dx, dy } }
     const [scopeOffsetsMap, setScopeOffsetsMap] = useState<Record<string, Record<string, { dx: number; dy: number }>>>({});
+    const [currentUser, setCurrentUser] = useState<string>("user");
+    const [isLocked, setIsLocked] = useState<boolean>(true);
     const [savingBlueprint, setSavingBlueprint] = useState(false);
     const [saveToast, setSaveToast] = useState<string | null>(null);
+    const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    // Restore user's lock preference
+    useEffect(() => {
+        if (typeof window === "undefined") return;
+        const stored = window.localStorage.getItem("atlas_layout_locked");
+        if (stored === "false") setIsLocked(false);
+    }, []);
+
+    const toggleLock = () => {
+        setIsLocked(prev => {
+            const next = !prev;
+            if (typeof window !== "undefined") {
+                window.localStorage.setItem("atlas_layout_locked", String(next));
+            }
+            return next;
+        });
+    };
 
     // Pan & Zoom state
     const svgWrapRef = useRef<HTMLDivElement | null>(null);
@@ -91,6 +114,7 @@ export default function HierarchicalMapCanvas({
     const currentOffsets = scopeOffsetsMap[currentScopeKey] || {};
 
     // Load saved v3 per-scope blueprints from /api/crawler/views
+    // Shared/public blueprints load as base; current user's private layouts override them per profile!
     useEffect(() => {
         let cancelled = false;
         (async () => {
@@ -99,14 +123,21 @@ export default function HierarchicalMapCanvas({
                 if (!res.ok) return;
                 const data = await res.json();
                 if (cancelled || !Array.isArray(data.views)) return;
-                const loaded: Record<string, Record<string, { dx: number; dy: number }>> = {};
+                if (data.currentUser) setCurrentUser(String(data.currentUser));
+                const sharedLoaded: Record<string, Record<string, { dx: number; dy: number }>> = {};
+                const personalLoaded: Record<string, Record<string, { dx: number; dy: number }>> = {};
                 for (const v of data.views) {
                     if (v?.layoutData?.__v === 3 && v.layoutData.scopeKey && v.layoutData.nodeOffsets) {
-                        loaded[v.layoutData.scopeKey] = v.layoutData.nodeOffsets;
+                        if (v.isPublic === false) {
+                            personalLoaded[v.layoutData.scopeKey] = v.layoutData.nodeOffsets;
+                        } else {
+                            sharedLoaded[v.layoutData.scopeKey] = v.layoutData.nodeOffsets;
+                        }
                     }
                 }
-                if (Object.keys(loaded).length > 0) {
-                    setScopeOffsetsMap(prev => ({ ...loaded, ...prev }));
+                const merged = { ...sharedLoaded, ...personalLoaded };
+                if (Object.keys(merged).length > 0) {
+                    setScopeOffsetsMap(prev => ({ ...merged, ...prev }));
                 }
             } catch {
                 // ignore
@@ -210,6 +241,8 @@ export default function HierarchicalMapCanvas({
         if (e.button !== 0) return;
         if ((e.target as HTMLElement).closest("button")) return;
         e.stopPropagation();
+        setSelectedNodeId(node.id);
+        if (isLocked) return; // Locked mode: prevent accidental node dragging
         const cur = currentOffsets[node.id] || { dx: 0, dy: 0 };
         draggingNodeRef.current = {
             nodeId: node.id,
@@ -219,7 +252,6 @@ export default function HierarchicalMapCanvas({
             initDy: cur.dy,
             moved: false
         };
-        setSelectedNodeId(node.id);
     };
 
     const handlePointerMove = (e: React.PointerEvent) => {
@@ -246,9 +278,49 @@ export default function HierarchicalMapCanvas({
         }
     };
 
+    const persistPersonalLayout = useCallback((scopeKeyToSave: string, offsetsToSave: Record<string, { dx: number; dy: number }>) => {
+        if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = setTimeout(async () => {
+            setSavingBlueprint(true);
+            try {
+                const viewName = `Atlas User Layout [${currentUser}]: ${scopeKeyToSave}`;
+                const res = await fetch("/api/crawler/views", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        name: viewName,
+                        description: `Personal layout for ${currentUser} (${scopeKeyToSave})`,
+                        snapshotId: snapshotId || "master",
+                        isPublic: false,
+                        layoutData: {
+                            __v: 3,
+                            scopeKey: scopeKeyToSave,
+                            nodeOffsets: offsetsToSave
+                        }
+                    })
+                });
+                if (res.ok) {
+                    setSaveToast("Personal layout saved");
+                    setTimeout(() => setSaveToast(null), 2000);
+                }
+            } catch {
+                // ignore
+            } finally {
+                setSavingBlueprint(false);
+            }
+        }, 450);
+    }, [currentUser, snapshotId]);
+
     const handlePointerUp = () => {
+        const wasDragged = Boolean(draggingNodeRef.current?.moved);
         isPanningRef.current = false;
         draggingNodeRef.current = null;
+        if (wasDragged) {
+            const latestOffsets = scopeOffsetsMap[currentScopeKey] || {};
+            if (Object.keys(latestOffsets).length > 0) {
+                persistPersonalLayout(currentScopeKey, latestOffsets);
+            }
+        }
     };
 
     const handleDrillInto = (target?: MapScope) => {
@@ -273,8 +345,9 @@ export default function HierarchicalMapCanvas({
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     name: viewName,
-                    description: `Auto-stitched hierarchical layout for ${currentScopeKey}`,
+                    description: `Shared default hierarchical layout for ${currentScopeKey}`,
                     snapshotId: snapshotId || "master",
+                    isPublic: true,
                     layoutData: {
                         __v: 3,
                         scopeKey: currentScopeKey,
@@ -283,7 +356,7 @@ export default function HierarchicalMapCanvas({
                 })
             });
             if (res.ok) {
-                setSaveToast(`Saved layout for ${currentScopeKey}`);
+                setSaveToast(`Published shared layout for ${currentScopeKey}`);
                 setTimeout(() => setSaveToast(null), 3000);
             }
         } catch (err) {
@@ -293,12 +366,20 @@ export default function HierarchicalMapCanvas({
         }
     };
 
-    const handleResetScopeLayout = () => {
+    const handleResetScopeLayout = async () => {
         setScopeOffsetsMap(prev => {
             const next = { ...prev };
             delete next[currentScopeKey];
             return next;
         });
+        try {
+            const viewName = `Atlas User Layout [${currentUser}]: ${currentScopeKey}`;
+            await fetch(`/api/crawler/views?name=${encodeURIComponent(viewName)}`, { method: "DELETE" });
+            setSaveToast("Reset personal layout");
+            setTimeout(() => setSaveToast(null), 2000);
+        } catch {
+            // ignore
+        }
         setTimeout(() => fitToView(), 30);
     };
 
@@ -379,6 +460,20 @@ export default function HierarchicalMapCanvas({
                         </button>
                     </div>
 
+                    <button
+                        type="button"
+                        onClick={toggleLock}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border flex items-center gap-1.5 cursor-pointer transition ${
+                            isLocked
+                                ? "bg-slate-900 hover:bg-slate-800 text-amber-300 border-amber-700/60"
+                                : "bg-emerald-950/70 hover:bg-emerald-900/70 text-emerald-300 border-emerald-500/50"
+                        }`}
+                        title={isLocked ? "Layout Locked — click to unlock and drag nodes (auto-saves per user)" : "Layout Unlocked — drag any node to reposition (auto-saves to your profile)"}
+                    >
+                        {isLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                        <span>{isLocked ? "Locked" : "Unlocked"}</span>
+                    </button>
+
                     {hasCustomOffsets && (
                         <>
                             <button
@@ -386,16 +481,16 @@ export default function HierarchicalMapCanvas({
                                 onClick={handleSaveScopeBlueprint}
                                 disabled={savingBlueprint}
                                 className="px-2.5 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/40 text-xs font-semibold flex items-center gap-1 cursor-pointer transition"
-                                title="Save dragged positions for this container level (auto-loads when anyone drills here)"
+                                title="Publish your current arrangement as the shared default layout for all users"
                             >
-                                <Sparkles className="w-3.5 h-3.5" />
-                                <span>{savingBlueprint ? "Saving..." : "Save Layout"}</span>
+                                <Share2 className="w-3.5 h-3.5" />
+                                <span>{savingBlueprint ? "Saving..." : "Share Default"}</span>
                             </button>
                             <button
                                 type="button"
                                 onClick={handleResetScopeLayout}
                                 className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700 cursor-pointer"
-                                title="Reset auto-layout for this level"
+                                title="Reset your personal layout for this level"
                             >
                                 <RotateCcw className="w-3.5 h-3.5" />
                             </button>
@@ -534,7 +629,7 @@ export default function HierarchicalMapCanvas({
                                             onInspectDevice(node.label);
                                         }
                                     }}
-                                    className="cursor-grab active:cursor-grabbing"
+                                    className={isLocked ? "cursor-pointer" : "cursor-grab active:cursor-grabbing"}
                                 >
                                     <rect
                                         width={node.width}

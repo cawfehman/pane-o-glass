@@ -15,21 +15,32 @@ export async function GET(req: Request) {
             return NextResponse.json({ error: "Forbidden: Netcrawler permission required." }, { status: 403 });
         }
 
+        const currentUser = session.user.name || (session.user as any)?.username || session.user.email || 'Admin';
         const { searchParams } = new URL(req.url);
         const snapshotId = searchParams.get('snapshotId');
 
+        const visibilityFilter = {
+            OR: [
+                { isPublic: true },
+                { isPublic: false, createdBy: currentUser }
+            ]
+        };
+        const whereClause = snapshotId
+            ? {
+                AND: [
+                    visibilityFilter,
+                    { OR: [{ snapshotId }, { snapshotId: null }] }
+                ]
+            }
+            : visibilityFilter;
+
         try {
             const views = await prisma.crawlerSavedView.findMany({
-                where: snapshotId ? {
-                    OR: [
-                        { snapshotId },
-                        { snapshotId: null }
-                    ]
-                } : undefined,
+                where: whereClause,
                 orderBy: { updatedAt: 'desc' }
             });
 
-            return NextResponse.json({ views });
+            return NextResponse.json({ views, currentUser });
         } catch (queryErr: any) {
             // Self-healing: if the table hasn't been created yet in PostgreSQL, create it dynamically
             try {
@@ -172,20 +183,38 @@ export async function DELETE(req: Request) {
 
         const { searchParams } = new URL(req.url);
         const id = searchParams.get('id');
+        const name = searchParams.get('name');
+        const currentUser = session.user.name || (session.user as any)?.username || session.user.email || 'Admin';
 
-        if (!id) {
-            return NextResponse.json({ error: 'View ID is required' }, { status: 400 });
+        if (!id && !name) {
+            return NextResponse.json({ error: 'View ID or name is required' }, { status: 400 });
         }
 
-        const deleted = await prisma.crawlerSavedView.delete({
-            where: { id }
-        });
-
-        await logAudit(
-            "TOPOLOGY_VIEW_DELETE",
-            `Deleted topology map view "${deleted.name}" (${id})`,
-            session.user.id
-        ).catch(() => {});
+        if (id) {
+            const existing = await prisma.crawlerSavedView.findUnique({ where: { id } });
+            if (!existing) return NextResponse.json({ success: true });
+            if (!existing.isPublic && existing.createdBy !== currentUser && role !== 'ADMIN') {
+                return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+            }
+            const deleted = await prisma.crawlerSavedView.delete({ where: { id } });
+            await logAudit(
+                "TOPOLOGY_VIEW_DELETE",
+                `Deleted topology map view "${deleted.name}" (${id})`,
+                session.user.id
+            ).catch(() => {});
+        } else if (name) {
+            const existing = await prisma.crawlerSavedView.findUnique({ where: { name } });
+            if (!existing) return NextResponse.json({ success: true });
+            if (!existing.isPublic && existing.createdBy !== currentUser && role !== 'ADMIN') {
+                return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+            }
+            await prisma.crawlerSavedView.delete({ where: { name } });
+            await logAudit(
+                "TOPOLOGY_VIEW_DELETE",
+                `Reset topology map view "${name}"`,
+                session.user.id
+            ).catch(() => {});
+        }
 
         return NextResponse.json({ success: true });
     } catch (e: any) {
