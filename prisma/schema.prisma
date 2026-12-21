@@ -934,31 +934,92 @@ model WirelessTelemetrySnapshot {
 }
 
 model ProtocolHygieneFinding {
-  id             String   @id @default(cuid())
-  findingKey     String   @unique // deterministic dedup key per category
-  category       String   // "tls" | "ldap" | "ssh" | "ntlm"
-  destIp         String?
-  destHostname   String?
-  destPort       Int?
-  srcIp          String?
-  srcHostname    String?
-  localDest      Boolean  @default(true)
-  protocolLabel  String?  // e.g. "TLS1.0", "LDAP:389", "SSHv2", "NTLM"
-  detail         String?  // SNI, cipher, sample query, or ssh banner
-  secondaryInfo  String?  // cert subject, domain\user, or weak algorithms JSON/CSV
-  weaknesses     String[] @default([])
-  site           String?
-  idf            String?
-  macAddress     String?
-  uniqueClients  Int      @default(1)
-  eventCount     Int      @default(1)
-  failureCount   Int      @default(0)
-  successCount   Int      @default(0)
-  firstSeen      DateTime @default(now())
-  lastSeen       DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id                String    @id @default(cuid())
+  findingKey        String    @unique // deterministic dedup key per category
+  category          String    // "tls" | "ldap" | "ssh" | "ntlm"
+  destIp            String?
+  destHostname      String?
+  destPort          Int?
+  srcIp             String?
+  srcHostname       String?
+  localDest         Boolean   @default(true)
+  protocolLabel     String?   // e.g. "TLS1.0", "LDAP:389", "SSHv2", "NTLM"
+  detail            String?   // SNI, cipher, sample query, or ssh banner
+  secondaryInfo     String?   // cert subject, domain\user, or weak algorithms JSON/CSV
+  weaknesses        String[]  @default([])
+  site              String?
+  idf               String?
+  macAddress        String?
+  uniqueClients     Int       @default(1)
+  eventCount        Int       @default(1)
+  failureCount      Int       @default(0)
+  successCount      Int       @default(0)
+  remediationStatus String    @default("OPEN") // OPEN | IN_PROGRESS | ACCEPTED_RISK | VERIFIED_REMEDIATED | REGRESSED
+  owner             String?
+  ticketRef         String?
+  remediationNotes  String?
+  statusUpdatedBy   String?
+  statusUpdatedAt   DateTime?
+  regressedAt       DateTime?
+  firstSeen         DateTime  @default(now())
+  lastSeen          DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
 
   @@index([category, lastSeen])
   @@index([category, destIp])
+  @@index([remediationStatus])
   @@index([lastSeen])
+}
+
+model CryptoAssetInventory {
+  id                String   @id @default(cuid())
+  assetKey          String   @unique // deterministic key: tls|destIp:destPort|sni or ssh|destIp:destPort
+  protocol          String   // "tls" | "ssh"
+  destIp            String
+  destHostname      String?
+  destPort          Int
+  sni               String?
+  tier              String   // PQC_HYBRID | TLS_1_3 | TLS_1_2_ECDHE | TLS_1_2_STATIC_RSA | LEGACY | SSH_PQC | SSH_MODERN | SSH_WEAK
+  negotiatedVersion String?
+  cipherSuite       String?
+  keyExchange       String?
+  certSubject       String?
+  certIssuer        String?
+  isSelfSigned      Boolean  @default(false)
+  supportsPqc       Boolean  @default(false)
+  hasPfs            Boolean  @default(true)
+  site              String?
+  idf               String?
+  macAddress        String?
+  uniqueClients     Int      @default(1)
+  pqcCapableClients Int      @default(0)
+  eventCount        Int      @default(1)
+  firstSeen         DateTime @default(now())
+  lastSeen          DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([protocol, tier])
+  @@index([lastSeen])
+  @@index([site])
+}
+
+model PqcReadinessSnapshot {
+  id                    String   @id @default(cuid())
+  timestamp             DateTime @default(now())
+  totalTlsServers       Int      @default(0)
+  pqcHybridServers      Int      @default(0)
+  tls13Servers          Int      @default(0)
+  tls12EcdheServers     Int      @default(0)
+  tls12StaticRsaServers Int      @default(0)
+  legacyTlsServers      Int      @default(0)
+  selfSignedServers     Int      @default(0)
+  totalSshServers       Int      @default(0)
+  pqcSshServers         Int      @default(0)
+  weakSshServers        Int      @default(0)
+  sampledTlsFlows       Int      @default(0)
+  pqcCapableClientFlows Int      @default(0)
+  openFindings          Int      @default(0)
+  remediatedFindings    Int      @default(0)
+
+  @@index([timestamp])
 }

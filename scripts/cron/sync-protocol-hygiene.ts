@@ -98,6 +98,60 @@ function decodeNtlmStatus(status: unknown): string | null {
     return map[n] || `NTSTATUS ${n}`;
 }
 
+const PQC_CURVE_CODES: Record<string, string> = {
+    "4588": "X25519MLKEM768",
+    "4587": "SecP256r1MLKEM768",
+    "4589": "SecP384r1MLKEM1024",
+    "25497": "X25519Kyber768Draft00"
+};
+
+function detectPqcGroups(raw: unknown): string[] {
+    if (!raw) return [];
+    const text = String(raw);
+    const found: string[] = [];
+    for (const [code, label] of Object.entries(PQC_CURVE_CODES)) {
+        if (new RegExp(`\\b${code}\\b`).test(text)) found.push(label);
+    }
+    return found;
+}
+
+interface UpsertCryptoAsset {
+    assetKey: string;
+    protocol: "tls" | "ssh";
+    destIp: string;
+    destHostname: string | null;
+    destPort: number;
+    sni: string | null;
+    tier: string;
+    negotiatedVersion: string | null;
+    cipherSuite: string | null;
+    keyExchange: string | null;
+    certSubject: string | null;
+    certIssuer: string | null;
+    isSelfSigned: boolean;
+    supportsPqc: boolean;
+    hasPfs: boolean;
+    uniqueClients: number;
+    pqcCapableClients: number;
+    eventCount: number;
+    lastSeen: Date;
+}
+
+function tierRank(tier: string): number {
+    // Higher rank = stronger posture; keep best observed negotiated capability for an asset
+    const order: Record<string, number> = {
+        LEGACY: 1,
+        TLS_1_2_STATIC_RSA: 2,
+        TLS_1_2_ECDHE: 3,
+        TLS_1_3: 4,
+        PQC_HYBRID: 5,
+        SSH_WEAK: 1,
+        SSH_MODERN: 3,
+        SSH_PQC: 5
+    };
+    return order[tier] || 0;
+}
+
 async function run() {
     const startMs = Date.now();
     const now = new Date();
@@ -114,11 +168,13 @@ async function run() {
     try {
         console.log(`[${now.toISOString()}] [HYGIENE-SYNC] Starting Protocol Hygiene rollup (lookback=${lookbackHours}h)...`);
 
-        const [tlsMsgs, ldapMsgs, sshMsgs, ntlmMsgs] = await Promise.all([
+        const [tlsMsgs, ldapMsgs, sshMsgs, ntlmMsgs, cbomTlsMsgs, cbomSshMsgs] = await Promise.all([
             queryGraylog(VECTRA_STREAMS.tls, "ssl_version_num:<771 AND ssl_version_num:>0", rangeSeconds, 2000).catch(() => []),
             queryGraylog(VECTRA_STREAMS.ldap, "ldap_encrypted_sasl_payload_count:0 AND (dest_port:389 OR dest_port:3268)", rangeSeconds, 2000).catch(() => []),
             queryGraylog(VECTRA_STREAMS.ssh, "ssh_version:1 OR ssh_kex_alg:*sha1* OR ssh_kex_alg:*group1* OR ssh_mac_alg:*sha1* OR ssh_mac_alg:*md5* OR ssh_cipher_alg:*cbc* OR ssh_cipher_alg:*arcfour* OR ssh_cipher_alg:*3des* OR ssh_host_key_alg:ssh-rsa", rangeSeconds, 2000).catch(() => []),
-            queryGraylog(VECTRA_STREAMS.ntlm, "(_exists_:ntlm_username AND NOT ntlm_username:null) OR ntlm_success:true OR (ntlm_success:false AND ntlm_status:>0)", rangeSeconds, 2000).catch(() => [])
+            queryGraylog(VECTRA_STREAMS.ntlm, "(_exists_:ntlm_username AND NOT ntlm_username:null) OR ntlm_success:true OR (ntlm_success:false AND ntlm_status:>0)", rangeSeconds, 2000).catch(() => []),
+            queryGraylog(VECTRA_STREAMS.tls, "local_dest:true AND ssl_version_num:>0", rangeSeconds, 3000).catch(() => []),
+            queryGraylog(VECTRA_STREAMS.ssh, "local_dest:true", rangeSeconds, 1500).catch(() => [])
         ]);
 
         const findings = new Map<string, UpsertFinding>();
@@ -311,8 +367,173 @@ async function run() {
             }
         }
 
-        // Batch-enrich IPs from IPAM
-        const ips = Array.from(new Set(Array.from(findings.values()).map(f => f.enrichIp).filter((ip): ip is string => Boolean(ip))));
+        // 5. Passive CBOM & PQC Readiness Inventory (Internal TLS & SSH Servers)
+        const cryptoAssets = new Map<string, UpsertCryptoAsset>();
+        const assetClients = new Map<string, Set<string>>();
+        const assetPqcClients = new Map<string, Set<string>>();
+        let sampledTlsFlows = 0;
+        let pqcCapableClientFlows = 0;
+
+        for (const m of cbomTlsMsgs) {
+            const destIp = cleanStr(m.dest_ip);
+            const destPort = Number(m.dest_port || 443);
+            if (!destIp) continue;
+            sampledTlsFlows++;
+
+            const clientPqcGroups = detectPqcGroups(m.ssl_client_curve_num);
+            if (clientPqcGroups.length > 0) pqcCapableClientFlows++;
+
+            const sni = cleanStr(m.ssl_server_name);
+            const verNum = Number(m.ssl_version_num || 0);
+            const verStr = cleanStr(m.ssl_version) || (verNum === 772 ? "TLS1.3" : verNum === 771 ? "TLS1.2" : verNum === 770 ? "TLS1.1" : verNum === 769 ? "TLS1.0" : verNum === 768 ? "SSLv3" : "Unknown");
+            const cipher = cleanStr(m.ssl_cipher);
+            const curve = cleanStr(m.ssl_curve);
+            const subject = cleanStr(m.ssl_subject)?.slice(0, 220) || null;
+            const issuer = cleanStr(m.ssl_issuer)?.slice(0, 220) || null;
+            const isSelfSigned = Boolean(subject && issuer && subject === issuer);
+
+            const serverPqc = Boolean(curve && /mlkem|kyber|4587|4588|4589|25497/i.test(curve));
+            const isTls13 = verNum === 772 || /1\.3/i.test(verStr);
+            const isLegacy = (verNum > 0 && verNum < 771) || /ssl|1\.0|1\.1/i.test(verStr);
+            const isStaticRsa = !isTls13 && !isLegacy && Boolean(cipher && /^TLS_RSA_/i.test(cipher));
+            const hasPfs = isTls13 || (!isStaticRsa && !isLegacy);
+
+            const tier = serverPqc
+                ? "PQC_HYBRID"
+                : isTls13
+                ? "TLS_1_3"
+                : isLegacy
+                ? "LEGACY"
+                : isStaticRsa
+                ? "TLS_1_2_STATIC_RSA"
+                : "TLS_1_2_ECDHE";
+
+            const keyExchange = serverPqc
+                ? curve
+                : isStaticRsa
+                ? "Static RSA (No PFS)"
+                : (curve && !/unknown/i.test(curve) ? curve : isTls13 ? "ECDHE (TLS 1.3)" : "ECDHE");
+
+            const assetKey = `tls|${destIp}:${destPort}|${sni || ""}`;
+            if (!assetClients.has(assetKey)) assetClients.set(assetKey, new Set());
+            if (!assetPqcClients.has(assetKey)) assetPqcClients.set(assetKey, new Set());
+            const srcIp = cleanStr(m.src_ip);
+            if (srcIp) {
+                assetClients.get(assetKey)!.add(srcIp);
+                if (clientPqcGroups.length > 0) assetPqcClients.get(assetKey)!.add(srcIp);
+            }
+
+            const ts = m.timestamp ? new Date(m.timestamp) : now;
+            const cur = cryptoAssets.get(assetKey);
+            if (!cur) {
+                cryptoAssets.set(assetKey, {
+                    assetKey,
+                    protocol: "tls",
+                    destIp,
+                    destHostname: cleanStr(m.dest_hostname),
+                    destPort,
+                    sni,
+                    tier,
+                    negotiatedVersion: verStr,
+                    cipherSuite: cipher,
+                    keyExchange,
+                    certSubject: subject,
+                    certIssuer: issuer,
+                    isSelfSigned,
+                    supportsPqc: serverPqc,
+                    hasPfs,
+                    uniqueClients: assetClients.get(assetKey)!.size,
+                    pqcCapableClients: assetPqcClients.get(assetKey)!.size,
+                    eventCount: 1,
+                    lastSeen: ts
+                });
+            } else {
+                cur.eventCount += 1;
+                cur.uniqueClients = assetClients.get(assetKey)!.size;
+                cur.pqcCapableClients = assetPqcClients.get(assetKey)!.size;
+                if (tierRank(tier) > tierRank(cur.tier)) {
+                    cur.tier = tier;
+                    cur.negotiatedVersion = verStr;
+                    cur.cipherSuite = cipher || cur.cipherSuite;
+                    cur.keyExchange = keyExchange || cur.keyExchange;
+                    cur.supportsPqc = cur.supportsPqc || serverPqc;
+                    cur.hasPfs = cur.hasPfs || hasPfs;
+                }
+                if (isSelfSigned) cur.isSelfSigned = true;
+                if (!cur.certIssuer && issuer) cur.certIssuer = issuer;
+                if (!cur.certSubject && subject) cur.certSubject = subject;
+                if (ts > cur.lastSeen) cur.lastSeen = ts;
+            }
+        }
+
+        for (const m of cbomSshMsgs) {
+            const destIp = cleanStr(m.dest_ip);
+            const destPort = Number(m.dest_port || 22);
+            if (!destIp) continue;
+            const kex = cleanStr(m.ssh_kex_alg) || "";
+            const mac = cleanStr(m.ssh_mac_alg) || "";
+            const cipher = cleanStr(m.ssh_cipher_alg) || "";
+            const hostKey = cleanStr(m.ssh_host_key_alg) || "";
+            const ver = String(m.ssh_version || "2");
+
+            const isPqc = /mlkem|sntrup761/i.test(kex);
+            const isWeak =
+                ver === "1" ||
+                /sha1|group1/i.test(kex) ||
+                /sha1|md5/i.test(mac) ||
+                /cbc|arcfour|3des/i.test(cipher) ||
+                hostKey.toLowerCase() === "ssh-rsa";
+            const tier = isPqc ? "SSH_PQC" : isWeak ? "SSH_WEAK" : "SSH_MODERN";
+            const assetKey = `ssh|${destIp}:${destPort}`;
+
+            if (!assetClients.has(assetKey)) assetClients.set(assetKey, new Set());
+            const srcIp = cleanStr(m.src_ip);
+            if (srcIp) assetClients.get(assetKey)!.add(srcIp);
+
+            const ts = m.timestamp ? new Date(m.timestamp) : now;
+            const cur = cryptoAssets.get(assetKey);
+            if (!cur) {
+                cryptoAssets.set(assetKey, {
+                    assetKey,
+                    protocol: "ssh",
+                    destIp,
+                    destHostname: cleanStr(m.dest_hostname),
+                    destPort,
+                    sni: cleanStr(m.ssh_server)?.slice(0, 120) || null,
+                    tier,
+                    negotiatedVersion: `SSHv${ver}`,
+                    cipherSuite: cipher || null,
+                    keyExchange: kex || null,
+                    certSubject: hostKey || null,
+                    certIssuer: null,
+                    isSelfSigned: false,
+                    supportsPqc: isPqc,
+                    hasPfs: ver !== "1",
+                    uniqueClients: assetClients.get(assetKey)!.size,
+                    pqcCapableClients: isPqc ? assetClients.get(assetKey)!.size : 0,
+                    eventCount: 1,
+                    lastSeen: ts
+                });
+            } else {
+                cur.eventCount += 1;
+                cur.uniqueClients = assetClients.get(assetKey)!.size;
+                if (tierRank(tier) > tierRank(cur.tier)) {
+                    cur.tier = tier;
+                    cur.supportsPqc = cur.supportsPqc || isPqc;
+                    cur.keyExchange = kex || cur.keyExchange;
+                    cur.cipherSuite = cipher || cur.cipherSuite;
+                }
+                if (ts > cur.lastSeen) cur.lastSeen = ts;
+            }
+        }
+
+        // Batch-enrich IPs from IPAM (findings + CBOM assets)
+        const ips = Array.from(
+            new Set([
+                ...Array.from(findings.values()).map(f => f.enrichIp).filter((ip): ip is string => Boolean(ip)),
+                ...Array.from(cryptoAssets.values()).map(a => a.destIp)
+            ])
+        );
         const ipamMap = new Map<string, { site: string | null; idf: string | null; macAddress: string | null }>();
         if (ips.length > 0) {
             const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
@@ -328,10 +549,30 @@ async function run() {
             }
         }
 
-        // Upsert deduplicated findings into PostgreSQL
+        // Check existing remediated findings for regression detection
+        const findingKeys = Array.from(findings.keys());
+        const existingMap = new Map<string, { remediationStatus: string; statusUpdatedAt: Date | null }>();
+        if (findingKeys.length > 0) {
+            const existingRows = await prisma.protocolHygieneFinding.findMany({
+                where: { findingKey: { in: findingKeys } },
+                select: { findingKey: true, remediationStatus: true, statusUpdatedAt: true }
+            }).catch(() => []);
+            for (const er of existingRows) {
+                existingMap.set(er.findingKey, { remediationStatus: er.remediationStatus, statusUpdatedAt: er.statusUpdatedAt });
+            }
+        }
+
+        // Upsert deduplicated findings into PostgreSQL (with regression detection)
         let upserted = 0;
+        let regressions = 0;
         for (const f of findings.values()) {
             const info = f.enrichIp ? ipamMap.get(f.enrichIp) : null;
+            const prev = existingMap.get(f.findingKey);
+            const isRegression =
+                prev?.remediationStatus === "VERIFIED_REMEDIATED" &&
+                (!prev.statusUpdatedAt || f.lastSeen.getTime() > prev.statusUpdatedAt.getTime());
+            if (isRegression) regressions++;
+
             await prisma.protocolHygieneFinding.upsert({
                 where: { findingKey: f.findingKey },
                 create: {
@@ -370,18 +611,126 @@ async function run() {
                     eventCount: { increment: f.eventCount },
                     failureCount: { increment: f.failureCount },
                     successCount: { increment: f.successCount },
-                    lastSeen: f.lastSeen
+                    lastSeen: f.lastSeen,
+                    ...(isRegression ? { remediationStatus: "REGRESSED", regressedAt: f.lastSeen } : {})
                 }
             });
             upserted++;
         }
 
-        // Prune findings older than 90 days
+        // Auto-verify IN_PROGRESS findings that have been quiet on the wire for >= 14 days
+        const fourteenDaysAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
+        const autoVerified = await prisma.protocolHygieneFinding.updateMany({
+            where: { remediationStatus: "IN_PROGRESS", lastSeen: { lt: fourteenDaysAgo } },
+            data: {
+                remediationStatus: "VERIFIED_REMEDIATED",
+                statusUpdatedBy: "system:auto-verify",
+                statusUpdatedAt: now
+            }
+        }).catch(() => ({ count: 0 }));
+
+        // Upsert Passive CBOM CryptoAssetInventory
+        let cbomUpserted = 0;
+        for (const a of cryptoAssets.values()) {
+            const info = ipamMap.get(a.destIp) || null;
+            await prisma.cryptoAssetInventory.upsert({
+                where: { assetKey: a.assetKey },
+                create: {
+                    assetKey: a.assetKey,
+                    protocol: a.protocol,
+                    destIp: a.destIp,
+                    destHostname: a.destHostname,
+                    destPort: a.destPort,
+                    sni: a.sni,
+                    tier: a.tier,
+                    negotiatedVersion: a.negotiatedVersion,
+                    cipherSuite: a.cipherSuite,
+                    keyExchange: a.keyExchange,
+                    certSubject: a.certSubject,
+                    certIssuer: a.certIssuer,
+                    isSelfSigned: a.isSelfSigned,
+                    supportsPqc: a.supportsPqc,
+                    hasPfs: a.hasPfs,
+                    site: info?.site || null,
+                    idf: info?.idf || null,
+                    macAddress: info?.macAddress || null,
+                    uniqueClients: a.uniqueClients,
+                    pqcCapableClients: a.pqcCapableClients,
+                    eventCount: a.eventCount,
+                    firstSeen: a.lastSeen,
+                    lastSeen: a.lastSeen
+                },
+                update: {
+                    destHostname: a.destHostname || undefined,
+                    tier: a.tier,
+                    negotiatedVersion: a.negotiatedVersion || undefined,
+                    cipherSuite: a.cipherSuite || undefined,
+                    keyExchange: a.keyExchange || undefined,
+                    certSubject: a.certSubject || undefined,
+                    certIssuer: a.certIssuer || undefined,
+                    isSelfSigned: a.isSelfSigned,
+                    supportsPqc: a.supportsPqc,
+                    hasPfs: a.hasPfs,
+                    site: info?.site || undefined,
+                    idf: info?.idf || undefined,
+                    macAddress: info?.macAddress || undefined,
+                    uniqueClients: a.uniqueClients,
+                    pqcCapableClients: a.pqcCapableClients,
+                    eventCount: { increment: a.eventCount },
+                    lastSeen: a.lastSeen
+                }
+            });
+            cbomUpserted++;
+        }
+
+        // Prune findings & CBOM assets older than 90 days; snapshots older than 365 days
         const ninetyDaysAgo = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
-        await prisma.protocolHygieneFinding.deleteMany({ where: { lastSeen: { lt: ninetyDaysAgo } } }).catch(() => {});
+        const oneYearAgo = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000);
+        await Promise.all([
+            prisma.protocolHygieneFinding.deleteMany({ where: { lastSeen: { lt: ninetyDaysAgo } } }).catch(() => {}),
+            prisma.cryptoAssetInventory.deleteMany({ where: { lastSeen: { lt: ninetyDaysAgo } } }).catch(() => {}),
+            prisma.pqcReadinessSnapshot.deleteMany({ where: { timestamp: { lt: oneYearAgo } } }).catch(() => {})
+        ]);
+
+        // Record PQC Readiness Snapshot from 30-day active CBOM + finding status counts
+        const thirtyDaysAgoSnap = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+        const [activeAssets, openFindingsCount, remediatedFindingsCount] = await Promise.all([
+            prisma.cryptoAssetInventory.findMany({
+                where: { lastSeen: { gte: thirtyDaysAgoSnap } },
+                select: { protocol: true, tier: true, isSelfSigned: true }
+            }).catch(() => []),
+            prisma.protocolHygieneFinding.count({
+                where: { lastSeen: { gte: thirtyDaysAgoSnap }, remediationStatus: { in: ["OPEN", "IN_PROGRESS", "REGRESSED"] } }
+            }).catch(() => 0),
+            prisma.protocolHygieneFinding.count({
+                where: { remediationStatus: "VERIFIED_REMEDIATED" }
+            }).catch(() => 0)
+        ]);
+
+        const tlsAssets = activeAssets.filter(x => x.protocol === "tls");
+        const sshAssets = activeAssets.filter(x => x.protocol === "ssh");
+        await prisma.pqcReadinessSnapshot.create({
+            data: {
+                timestamp: now,
+                totalTlsServers: tlsAssets.length,
+                pqcHybridServers: tlsAssets.filter(x => x.tier === "PQC_HYBRID").length,
+                tls13Servers: tlsAssets.filter(x => x.tier === "TLS_1_3").length,
+                tls12EcdheServers: tlsAssets.filter(x => x.tier === "TLS_1_2_ECDHE").length,
+                tls12StaticRsaServers: tlsAssets.filter(x => x.tier === "TLS_1_2_STATIC_RSA").length,
+                legacyTlsServers: tlsAssets.filter(x => x.tier === "LEGACY").length,
+                selfSignedServers: tlsAssets.filter(x => x.isSelfSigned).length,
+                totalSshServers: sshAssets.length,
+                pqcSshServers: sshAssets.filter(x => x.tier === "SSH_PQC").length,
+                weakSshServers: sshAssets.filter(x => x.tier === "SSH_WEAK").length,
+                sampledTlsFlows,
+                pqcCapableClientFlows,
+                openFindings: openFindingsCount,
+                remediatedFindings: remediatedFindingsCount
+            }
+        }).catch(e => console.warn("[HYGIENE-SYNC] Failed to record PQC snapshot:", e.message));
 
         const elapsed = ((Date.now() - startMs) / 1000).toFixed(1);
-        const msg = `Rolled up ${upserted} unique findings (TLS=${tlsMsgs.length}, LDAP=${ldapMsgs.length}, SSH=${sshMsgs.length}, NTLM=${ntlmMsgs.length} raw events) in ${elapsed}s.`;
+        const msg = `Rolled up ${upserted} findings (${regressions} regressed, ${autoVerified.count} auto-verified) + ${cbomUpserted} CBOM assets (PQC client flows: ${pqcCapableClientFlows}/${sampledTlsFlows}) in ${elapsed}s.`;
         console.log(`[${new Date().toISOString()}] [HYGIENE-SYNC] ${msg}`);
 
         await prisma.backgroundJob.upsert({

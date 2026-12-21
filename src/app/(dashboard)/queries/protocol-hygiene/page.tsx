@@ -14,7 +14,8 @@ import {
     ShieldCheck,
     Loader2,
     Flame,
-    X
+    X,
+    Cpu
 } from "lucide-react";
 import { PaginationControls } from "@/components/common/PaginationControls";
 import {
@@ -22,8 +23,10 @@ import {
     EntityHoverTrigger,
     type EntityDrawerTarget
 } from "@/components/enrichment/EntityEnrichmentDrawer";
+import { PqcReadinessPanel } from "@/components/security/PqcReadinessPanel";
+import { RemediationModal, remediationBadgeMeta } from "@/components/security/RemediationModal";
 
-type Category = "tls" | "ldap" | "ssh" | "ntlm";
+type Category = "pqc" | "tls" | "ldap" | "ssh" | "ntlm";
 type WindowKey = "24h" | "7d" | "30d" | "90d";
 
 function csvSafeCell(val: unknown): string {
@@ -47,11 +50,12 @@ function formatTime(iso?: string | null) {
 }
 
 export default function ProtocolHygienePage() {
-    const [category, setCategory] = useState<Category>("tls");
+    const [category, setCategory] = useState<Category>("pqc");
     const [windowKey, setWindowKey] = useState<WindowKey>("30d");
     const [localOnly, setLocalOnly] = useState(true);
     const [includeAnonymous, setIncludeAnonymous] = useState(false);
     const [showQuiet, setShowQuiet] = useState(true);
+    const [statusFilter, setStatusFilter] = useState<string>("ALL");
 
     const [data, setData] = useState<any>(null);
     const [loading, setLoading] = useState(false);
@@ -63,6 +67,7 @@ export default function ProtocolHygienePage() {
     const [page, setPage] = useState(1);
     const [limit, setLimit] = useState(50);
     const [drawerTarget, setDrawerTarget] = useState<EntityDrawerTarget | null>(null);
+    const [editingFinding, setEditingFinding] = useState<any | null>(null);
 
     const fetchReport = async (live = false) => {
         setLoading(true);
@@ -91,9 +96,12 @@ export default function ProtocolHygienePage() {
         fetchReport(false);
     }, [category, windowKey, localOnly, includeAnonymous]);
 
+    const activeData = data?.category === category ? data : null;
+
     const baseRows = useMemo(() => {
-        return (Array.isArray(data?.rows) ? data.rows : []).filter((r: any) => showQuiet || !r.isQuiet7d);
-    }, [data, showQuiet]);
+        if (category === "pqc") return [];
+        return (Array.isArray(activeData?.rows) ? activeData.rows : []).filter((r: any) => showQuiet || !r.isQuiet7d);
+    }, [activeData, showQuiet, category]);
 
     const scoreRow = (r: any) => {
         if (category === "ntlm") return (r.failureCount || 0) * 10 + (r.eventCount || 0);
@@ -126,6 +134,11 @@ export default function ProtocolHygienePage() {
     const filteredRows = useMemo(() => {
         let list = baseRows;
         if (siteFilter) list = list.filter((r: any) => r.site === siteFilter);
+        if (statusFilter === "ACTIONABLE") {
+            list = list.filter((r: any) => ["OPEN", "IN_PROGRESS", "REGRESSED"].includes(r.remediationStatus || "OPEN"));
+        } else if (statusFilter !== "ALL") {
+            list = list.filter((r: any) => (r.remediationStatus || "OPEN") === statusFilter);
+        }
         const q = search.trim().toLowerCase();
         if (q) list = list.filter((r: any) => JSON.stringify(r).toLowerCase().includes(q));
         const copy = [...list];
@@ -136,7 +149,7 @@ export default function ProtocolHygienePage() {
             return String(b.lastSeen || "").localeCompare(String(a.lastSeen || ""));
         });
         return copy;
-    }, [baseRows, siteFilter, search, sortMode, category]);
+    }, [baseRows, siteFilter, statusFilter, search, sortMode, category]);
 
     const paginatedRows = useMemo(() => {
         const start = (page - 1) * limit;
@@ -174,6 +187,7 @@ export default function ProtocolHygienePage() {
     };
 
     const tabs: Array<{ id: Category; label: string; desc: string; icon: React.ReactNode }> = [
+        { id: "pqc", label: "PQC & CBOM", desc: "Passive TLS/SSH inventory & ML-KEM readiness", icon: <Cpu className="w-3.5 h-3.5 text-emerald-400" /> },
         { id: "tls", label: "Legacy TLS (< 1.2)", desc: "SSLv3 / TLS 1.0 / TLS 1.1 services", icon: <Lock className="w-3.5 h-3.5 text-rose-400" /> },
         { id: "ldap", label: "Cleartext LDAP", desc: "Unsigned port 389 / 3268 binds", icon: <Database className="w-3.5 h-3.5 text-amber-400" /> },
         { id: "ssh", label: "Weak / Legacy SSH", desc: "SSHv1, SHA-1 KEX/MAC, CBC, ssh-rsa", icon: <Terminal className="w-3.5 h-3.5 text-orange-400" /> },
@@ -190,13 +204,16 @@ export default function ProtocolHygienePage() {
                     </div>
                     <div>
                         <h1 className="text-lg font-bold text-white tracking-tight flex items-center gap-2 flex-wrap">
-                            Protocol Hygiene &amp; Legacy Crypto Center
+                            Protocol Hygiene &amp; PQC Readiness Center
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
+                                CBOM + ML-KEM
+                            </span>
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/35">
                                 Vectra Stream
                             </span>
                         </h1>
                         <p className="text-xs text-slate-400">
-                            90-day deduplicated deprecation tracker across TLS, LDAP, SSH, and NTLM — served instantly from PostgreSQL with IPAM &amp; ISE enrichment.
+                            90-day remediation tracker &amp; passive Cryptographic Bill of Materials across TLS, SSH, LDAP, and NTLM — served from PostgreSQL with IPAM enrichment.
                             {data?.syncJob?.lastRun && (
                                 <span className="ml-2 text-emerald-400 font-mono">• Last Rollup: {formatTime(data.syncJob.lastRun)}</span>
                             )}
@@ -223,25 +240,29 @@ export default function ProtocolHygienePage() {
                         ))}
                     </div>
 
-                    <button
-                        type="button"
-                        onClick={() => fetchReport(true)}
-                        disabled={loading}
-                        className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-sky-300 text-xs font-semibold border border-slate-700 cursor-pointer"
-                        title="Run an on-demand live Graylog query instead of reading the PostgreSQL rollup"
-                    >
-                        Live Scan
-                    </button>
+                    {category !== "pqc" && (
+                        <>
+                            <button
+                                type="button"
+                                onClick={() => fetchReport(true)}
+                                disabled={loading}
+                                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-sky-300 text-xs font-semibold border border-slate-700 cursor-pointer"
+                                title="Run an on-demand live Graylog query instead of reading the PostgreSQL rollup"
+                            >
+                                Live Scan
+                            </button>
 
-                    <button
-                        type="button"
-                        onClick={handleExportCsv}
-                        disabled={filteredRows.length === 0}
-                        className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-xs font-semibold border border-slate-700 flex items-center gap-1.5 cursor-pointer"
-                    >
-                        <Download className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>Export CSV</span>
-                    </button>
+                            <button
+                                type="button"
+                                onClick={handleExportCsv}
+                                disabled={filteredRows.length === 0}
+                                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-xs font-semibold border border-slate-700 flex items-center gap-1.5 cursor-pointer"
+                            >
+                                <Download className="w-3.5 h-3.5 text-emerald-400" />
+                                <span>Export CSV</span>
+                            </button>
+                        </>
+                    )}
 
                     <button
                         type="button"
@@ -256,14 +277,18 @@ export default function ProtocolHygienePage() {
             </div>
 
             {/* Category Tabs */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
                 {tabs.map(t => {
                     const active = category === t.id;
+                    const badgeVal =
+                        t.id === "pqc"
+                            ? (activeData?.scorecard?.tlsTotal ?? null)
+                            : (data?.categoryCounts?.[t.id] ?? null);
                     return (
                         <button
                             key={t.id}
                             type="button"
-                            onClick={() => { setCategory(t.id); setSearch(""); setSiteFilter(null); setPage(1); }}
+                            onClick={() => { setCategory(t.id); setSearch(""); setSiteFilter(null); setStatusFilter("ALL"); setPage(1); }}
                             className={`text-left p-3.5 rounded-2xl border transition cursor-pointer ${
                                 active
                                     ? "bg-slate-900 border-sky-500/60 shadow-lg"
@@ -272,9 +297,9 @@ export default function ProtocolHygienePage() {
                         >
                             <div className="flex items-center justify-between gap-2 text-xs font-bold text-white">
                                 <span className="flex items-center gap-2">{t.icon}<span>{t.label}</span></span>
-                                {data?.categoryCounts && (
+                                {badgeVal !== null && (
                                     <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-200">
-                                        {(data.categoryCounts[t.id] ?? 0).toLocaleString()}
+                                        {Number(badgeVal).toLocaleString()}
                                     </span>
                                 )}
                             </div>
@@ -290,6 +315,17 @@ export default function ProtocolHygienePage() {
                     <span>{error}</span>
                 </div>
             )}
+
+            {category === "pqc" ? (
+                <PqcReadinessPanel
+                    data={activeData}
+                    loading={loading || !activeData}
+                    windowKey={windowKey}
+                    onOpenDrawer={setDrawerTarget}
+                    onJumpToCategory={cat => { setCategory(cat); setPage(1); }}
+                />
+            ) : (
+            <>
 
             {/* Top 5 Worst Offenders Spotlight & Site Breakdown */}
             {!loading && worstOffenders.length > 0 && (
@@ -412,6 +448,21 @@ export default function ProtocolHygienePage() {
                             <option value="oldest">Sort: Longest Running</option>
                         </select>
 
+                        <select
+                            value={statusFilter}
+                            onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
+                            className="bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-slate-200 font-semibold"
+                            title="Filter by remediation workflow status"
+                        >
+                            <option value="ALL">All Statuses</option>
+                            <option value="ACTIONABLE">Actionable (Open / In Progress / Regressed)</option>
+                            <option value="OPEN">Open Only</option>
+                            <option value="IN_PROGRESS">In Progress</option>
+                            <option value="REGRESSED">Regressed</option>
+                            <option value="ACCEPTED_RISK">Accepted Risk</option>
+                            <option value="VERIFIED_REMEDIATED">Verified Remediated</option>
+                        </select>
+
                         {siteFilter && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 font-mono">
                                 Site: {siteFilter}
@@ -500,6 +551,7 @@ export default function ProtocolHygienePage() {
                                         <th className="py-2.5 px-3">Cipher</th>
                                         <th className="py-2.5 px-3">Site</th>
                                         <th className="py-2.5 px-3 text-right">Clients / Events</th>
+                                        <th className="py-2.5 px-3">Remediation</th>
                                         <th className="py-2.5 px-4 text-right">Last Seen</th>
                                     </tr>
                                 )}
@@ -511,6 +563,7 @@ export default function ProtocolHygienePage() {
                                         <th className="py-2.5 px-3">Sample Query</th>
                                         <th className="py-2.5 px-3 text-right">Errors</th>
                                         <th className="py-2.5 px-3 text-right">Events</th>
+                                        <th className="py-2.5 px-3">Remediation</th>
                                         <th className="py-2.5 px-4 text-right">Last Seen</th>
                                     </tr>
                                 )}
@@ -521,6 +574,7 @@ export default function ProtocolHygienePage() {
                                         <th className="py-2.5 px-3">Weak Crypto Detected</th>
                                         <th className="py-2.5 px-3">Site</th>
                                         <th className="py-2.5 px-3 text-right">Clients / Events</th>
+                                        <th className="py-2.5 px-3">Remediation</th>
                                         <th className="py-2.5 px-4 text-right">Last Seen</th>
                                     </tr>
                                 )}
@@ -531,6 +585,7 @@ export default function ProtocolHygienePage() {
                                         <th className="py-2.5 px-3">Destination : Port</th>
                                         <th className="py-2.5 px-3">Site</th>
                                         <th className="py-2.5 px-3 text-right">Fail / Pass</th>
+                                        <th className="py-2.5 px-3">Remediation</th>
                                         <th className="py-2.5 px-4 text-right">Last Seen</th>
                                     </tr>
                                 )}
@@ -561,6 +616,21 @@ export default function ProtocolHygienePage() {
                                                 </td>
                                                 <td className="py-2.5 px-3 align-top text-cyan-300">{r.site ? `${r.site}${r.idf ? `/${r.idf}` : ""}` : "—"}</td>
                                                 <td className="py-2.5 px-3 align-top text-right text-slate-200">{r.uniqueClients} / {r.eventCount}</td>
+                                                <td className="py-2.5 px-3 align-top">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setEditingFinding(r)}
+                                                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer hover:brightness-125 transition ${remediationBadgeMeta(r.remediationStatus).cls}`}
+                                                        title={r.remediationNotes || "Click to update remediation status, owner, or ticket"}
+                                                    >
+                                                        {remediationBadgeMeta(r.remediationStatus).label}
+                                                    </button>
+                                                    {(r.owner || r.ticketRef) && (
+                                                        <div className="text-[10px] text-slate-400 truncate max-w-[140px] mt-0.5 font-sans">
+                                                            {[r.owner, r.ticketRef].filter(Boolean).join(" · ")}
+                                                        </div>
+                                                    )}
+                                                </td>
                                                 <td className="py-2.5 px-4 align-top text-right text-slate-400 whitespace-nowrap">{formatTime(r.lastSeen)}</td>
                                             </>
                                         )}
@@ -583,6 +653,21 @@ export default function ProtocolHygienePage() {
                                                 </td>
                                                 <td className="py-2.5 px-3 align-top text-right text-rose-300">{r.bindErrors + r.logonFailures}</td>
                                                 <td className="py-2.5 px-3 align-top text-right text-amber-300 font-bold">{r.eventCount}</td>
+                                                <td className="py-2.5 px-3 align-top">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setEditingFinding(r)}
+                                                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer hover:brightness-125 transition ${remediationBadgeMeta(r.remediationStatus).cls}`}
+                                                        title={r.remediationNotes || "Click to update remediation status, owner, or ticket"}
+                                                    >
+                                                        {remediationBadgeMeta(r.remediationStatus).label}
+                                                    </button>
+                                                    {(r.owner || r.ticketRef) && (
+                                                        <div className="text-[10px] text-slate-400 truncate max-w-[140px] mt-0.5 font-sans">
+                                                            {[r.owner, r.ticketRef].filter(Boolean).join(" · ")}
+                                                        </div>
+                                                    )}
+                                                </td>
                                                 <td className="py-2.5 px-4 align-top text-right text-slate-400 whitespace-nowrap">{formatTime(r.lastSeen)}</td>
                                             </>
                                         )}
@@ -609,6 +694,21 @@ export default function ProtocolHygienePage() {
                                                 </td>
                                                 <td className="py-2.5 px-3 align-top text-cyan-300">{r.site ? `${r.site}${r.idf ? `/${r.idf}` : ""}` : "—"}</td>
                                                 <td className="py-2.5 px-3 align-top text-right text-slate-200">{r.uniqueClients} / {r.eventCount}</td>
+                                                <td className="py-2.5 px-3 align-top">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setEditingFinding(r)}
+                                                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer hover:brightness-125 transition ${remediationBadgeMeta(r.remediationStatus).cls}`}
+                                                        title={r.remediationNotes || "Click to update remediation status, owner, or ticket"}
+                                                    >
+                                                        {remediationBadgeMeta(r.remediationStatus).label}
+                                                    </button>
+                                                    {(r.owner || r.ticketRef) && (
+                                                        <div className="text-[10px] text-slate-400 truncate max-w-[140px] mt-0.5 font-sans">
+                                                            {[r.owner, r.ticketRef].filter(Boolean).join(" · ")}
+                                                        </div>
+                                                    )}
+                                                </td>
                                                 <td className="py-2.5 px-4 align-top text-right text-slate-400 whitespace-nowrap">{formatTime(r.lastSeen)}</td>
                                             </>
                                         )}
@@ -634,6 +734,21 @@ export default function ProtocolHygienePage() {
                                                     <span className="text-slate-600 mx-1">/</span>
                                                     <span className="text-emerald-400">{r.successCount}</span>
                                                 </td>
+                                                <td className="py-2.5 px-3 align-top">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setEditingFinding(r)}
+                                                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer hover:brightness-125 transition ${remediationBadgeMeta(r.remediationStatus).cls}`}
+                                                        title={r.remediationNotes || "Click to update remediation status, owner, or ticket"}
+                                                    >
+                                                        {remediationBadgeMeta(r.remediationStatus).label}
+                                                    </button>
+                                                    {(r.owner || r.ticketRef) && (
+                                                        <div className="text-[10px] text-slate-400 truncate max-w-[140px] mt-0.5 font-sans">
+                                                            {[r.owner, r.ticketRef].filter(Boolean).join(" · ")}
+                                                        </div>
+                                                    )}
+                                                </td>
                                                 <td className="py-2.5 px-4 align-top text-right text-slate-400 whitespace-nowrap">{formatTime(r.lastSeen)}</td>
                                             </>
                                         )}
@@ -658,6 +773,36 @@ export default function ProtocolHygienePage() {
                     </div>
                 )}
             </div>
+            </>
+            )}
+
+            {editingFinding && (
+                <RemediationModal
+                    finding={editingFinding}
+                    onClose={() => setEditingFinding(null)}
+                    onSaved={updated => {
+                        setData((prev: any) => {
+                            if (!prev || !Array.isArray(prev.rows)) return prev;
+                            return {
+                                ...prev,
+                                rows: prev.rows.map((row: any) =>
+                                    row.key === updated.findingKey
+                                        ? {
+                                            ...row,
+                                            remediationStatus: updated.remediationStatus,
+                                            owner: updated.owner,
+                                            ticketRef: updated.ticketRef,
+                                            remediationNotes: updated.remediationNotes,
+                                            statusUpdatedBy: updated.statusUpdatedBy,
+                                            statusUpdatedAt: updated.statusUpdatedAt
+                                        }
+                                        : row
+                                )
+                            };
+                        });
+                    }}
+                />
+            )}
 
             <EntityEnrichmentDrawer target={drawerTarget} onClose={() => setDrawerTarget(null)} />
         </div>
