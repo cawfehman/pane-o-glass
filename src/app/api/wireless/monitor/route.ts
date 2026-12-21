@@ -528,6 +528,170 @@ export async function GET(request: NextRequest) {
             ).catch(() => {});
         }
 
+        // Fetch 30-minute WirelessTelemetrySnapshot history for Peak / Average & Trend analytics
+        const statsLookbackMs =
+            windowParam === "30d" ? 30 * 24 * 60 * 60 * 1000 :
+            windowParam === "7d" ? 7 * 24 * 60 * 60 * 1000 :
+            24 * 60 * 60 * 1000;
+        const statsSince = new Date(Date.now() - statsLookbackMs);
+        const snapRows = await prisma.wirelessTelemetrySnapshot.findMany({
+            where: { timestamp: { gte: statsSince } },
+            orderBy: { timestamp: "asc" },
+            select: {
+                timestamp: true,
+                activeClients: true,
+                uniqueClients24h: true,
+                activeAps: true,
+                ciscoClients: true,
+                arubaClients: true,
+                merakiClients: true,
+                ciscoAps: true,
+                arubaAps: true,
+                merakiAps: true,
+                avgRssi: true,
+                weakClients: true,
+                apCounts: true
+            }
+        }).catch(() => []);
+
+        const apStatsAcc = new Map<string, { peak: number; sum: number; count: number }>();
+        let peakActiveClients = 0, peakActiveClientsAt: string | null = null, sumActiveClients = 0, minActiveClients = Infinity;
+        let peakUnique24h = 0, peakUnique24hAt: string | null = null, sumUnique24h = 0, minUnique24h = Infinity;
+        let peakActiveAps = 0, peakActiveApsAt: string | null = null, sumActiveAps = 0, minActiveAps = Infinity;
+        let peakWeakClients = 0, sumWeakClients = 0;
+        let sumAvgRssi = 0, rssiSnapCount = 0, worstAvgRssi: number | null = null;
+        const vStats = {
+            cisco: { peakClients: 0, sumClients: 0, peakAps: 0, sumAps: 0 },
+            aruba: { peakClients: 0, sumClients: 0, peakAps: 0, sumAps: 0 },
+            meraki: { peakClients: 0, sumClients: 0, peakAps: 0, sumAps: 0 }
+        };
+
+        for (const s of snapRows) {
+            const ts = s.timestamp.toISOString();
+            sumActiveClients += s.activeClients;
+            if (s.activeClients >= peakActiveClients) { peakActiveClients = s.activeClients; peakActiveClientsAt = ts; }
+            if (s.activeClients < minActiveClients) minActiveClients = s.activeClients;
+
+            sumUnique24h += s.uniqueClients24h;
+            if (s.uniqueClients24h >= peakUnique24h) { peakUnique24h = s.uniqueClients24h; peakUnique24hAt = ts; }
+            if (s.uniqueClients24h < minUnique24h) minUnique24h = s.uniqueClients24h;
+
+            sumActiveAps += s.activeAps;
+            if (s.activeAps >= peakActiveAps) { peakActiveAps = s.activeAps; peakActiveApsAt = ts; }
+            if (s.activeAps < minActiveAps) minActiveAps = s.activeAps;
+
+            sumWeakClients += s.weakClients;
+            if (s.weakClients > peakWeakClients) peakWeakClients = s.weakClients;
+
+            if (typeof s.avgRssi === "number") {
+                sumAvgRssi += s.avgRssi;
+                rssiSnapCount++;
+                if (worstAvgRssi === null || s.avgRssi < worstAvgRssi) worstAvgRssi = s.avgRssi;
+            }
+
+            vStats.cisco.sumClients += s.ciscoClients;
+            vStats.cisco.peakClients = Math.max(vStats.cisco.peakClients, s.ciscoClients);
+            vStats.cisco.sumAps += s.ciscoAps;
+            vStats.cisco.peakAps = Math.max(vStats.cisco.peakAps, s.ciscoAps);
+
+            vStats.aruba.sumClients += s.arubaClients;
+            vStats.aruba.peakClients = Math.max(vStats.aruba.peakClients, s.arubaClients);
+            vStats.aruba.sumAps += s.arubaAps;
+            vStats.aruba.peakAps = Math.max(vStats.aruba.peakAps, s.arubaAps);
+
+            vStats.meraki.sumClients += s.merakiClients;
+            vStats.meraki.peakClients = Math.max(vStats.meraki.peakClients, s.merakiClients);
+            vStats.meraki.sumAps += s.merakiAps;
+            vStats.meraki.peakAps = Math.max(vStats.meraki.peakAps, s.merakiAps);
+
+            if (s.apCounts && typeof s.apCounts === "object") {
+                for (const [apName, cnt] of Object.entries(s.apCounts as Record<string, number>)) {
+                    const n = Number(cnt) || 0;
+                    const cur = apStatsAcc.get(apName) || { peak: 0, sum: 0, count: 0 };
+                    if (n > cur.peak) cur.peak = n;
+                    cur.sum += n;
+                    cur.count += 1;
+                    apStatsAcc.set(apName, cur);
+                }
+            }
+        }
+
+        const nSnaps = snapRows.length;
+        const fleetStats = nSnaps > 0 ? {
+            sampleCount: nSnaps,
+            activeClients: {
+                peak: peakActiveClients,
+                peakAt: peakActiveClientsAt,
+                avg: Math.round(sumActiveClients / nSnaps),
+                min: minActiveClients === Infinity ? 0 : minActiveClients
+            },
+            uniqueClients24h: {
+                peak: peakUnique24h,
+                peakAt: peakUnique24hAt,
+                avg: Math.round(sumUnique24h / nSnaps),
+                min: minUnique24h === Infinity ? 0 : minUnique24h
+            },
+            activeAps: {
+                peak: peakActiveAps,
+                peakAt: peakActiveApsAt,
+                avg: Math.round(sumActiveAps / nSnaps),
+                min: minActiveAps === Infinity ? 0 : minActiveAps
+            },
+            avgRssi: {
+                avg: rssiSnapCount > 0 ? Math.round(sumAvgRssi / rssiSnapCount) : null,
+                worst: worstAvgRssi
+            },
+            weakClients: {
+                peak: peakWeakClients,
+                avg: Math.round(sumWeakClients / nSnaps)
+            },
+            byVendor: {
+                cisco: {
+                    peakClients: vStats.cisco.peakClients,
+                    avgClients: Math.round(vStats.cisco.sumClients / nSnaps),
+                    peakAps: vStats.cisco.peakAps,
+                    avgAps: Math.round(vStats.cisco.sumAps / nSnaps)
+                },
+                aruba: {
+                    peakClients: vStats.aruba.peakClients,
+                    avgClients: Math.round(vStats.aruba.sumClients / nSnaps),
+                    peakAps: vStats.aruba.peakAps,
+                    avgAps: Math.round(vStats.aruba.sumAps / nSnaps)
+                },
+                meraki: {
+                    peakClients: vStats.meraki.peakClients,
+                    avgClients: Math.round(vStats.meraki.sumClients / nSnaps),
+                    peakAps: vStats.meraki.peakAps,
+                    avgAps: Math.round(vStats.meraki.sumAps / nSnaps)
+                }
+            }
+        } : null;
+
+        // Downsample trend series to at most 96 points for fast rendering
+        const step = Math.max(1, Math.ceil(nSnaps / 96));
+        const trend = snapRows
+            .filter((_, idx) => idx % step === 0 || idx === nSnaps - 1)
+            .map(s => ({
+                timestamp: s.timestamp.toISOString(),
+                activeClients: s.activeClients,
+                uniqueClients24h: s.uniqueClients24h,
+                activeAps: s.activeAps,
+                ciscoClients: s.ciscoClients,
+                arubaClients: s.arubaClients,
+                merakiClients: s.merakiClients,
+                avgRssi: s.avgRssi,
+                weakClients: s.weakClients
+            }));
+
+        const busiestApsEnriched = busiestAps.map(ap => {
+            const st = apStatsAcc.get(ap.apName);
+            return {
+                ...ap,
+                peakClients: st ? Math.max(st.peak, ap.activeClients) : ap.activeClients,
+                avgClients: st && st.count > 0 ? Math.round(st.sum / st.count) : ap.activeClients
+            };
+        });
+
         return NextResponse.json({
             needsSchemaPush: false,
             syncJob: syncJob ? {
@@ -545,11 +709,13 @@ export async function GET(request: NextRequest) {
                 goneDarkApsCount: goneDarkAps.length,
                 weakSignalCount
             },
+            fleetStats,
+            trend,
             vendorSummary,
             controllers,
             ssids,
             sites,
-            busiestAps,
+            busiestAps: busiestApsEnriched,
             goneDarkAps,
             totalClients,
             page,

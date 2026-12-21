@@ -680,6 +680,68 @@ async function run() {
         const ciscoCount = ciscoResults.reduce((s, r) => s + r.clients.length, 0);
         const arubaCount = arubaResults.reduce((s, r) => s + r.clients.length, 0);
         const merakiCount = merakiResult.clients.length;
+        const ciscoApsCount = ciscoResults.reduce((s, r) => s + r.apCount, 0);
+        const arubaApsCount = arubaResults.reduce((s, r) => s + r.apCount, 0);
+        const merakiApsCount = merakiResult.apCount;
+
+        // Record 30-minute fleet & per-AP telemetry snapshot for Peak / Average analytics
+        try {
+            const apCountMap: Record<string, number> = {};
+            const activeApSet = new Set<string>();
+            let rssiSum = 0;
+            let rssiSamples = 0;
+            let weakClients = 0;
+
+            for (const cl of allClients) {
+                if (cl.apName) {
+                    activeApSet.add(cl.apName);
+                    apCountMap[cl.apName] = (apCountMap[cl.apName] || 0) + 1;
+                }
+                if (typeof cl.rssi === "number" && cl.rssi < 0 && cl.rssi > -115) {
+                    rssiSum += cl.rssi;
+                    rssiSamples++;
+                    if (cl.rssi < -72) weakClients++;
+                }
+            }
+
+            const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+            const distinctMacs24h = await prisma.crawlerIpSighting.findMany({
+                where: { recordType: "WIRELESS", seenAt: { gte: twentyFourHoursAgo }, macAddress: { not: null } },
+                distinct: ["macAddress"],
+                select: { macAddress: true }
+            }).catch(() => []);
+
+            await prisma.wirelessTelemetrySnapshot.create({
+                data: {
+                    timestamp: now,
+                    activeClients: allClients.length,
+                    uniqueClients24h: distinctMacs24h.length || allClients.length,
+                    activeAps: Math.max(activeApSet.size, totalAps),
+                    ciscoClients: ciscoCount,
+                    arubaClients: arubaCount,
+                    merakiClients: merakiCount,
+                    ciscoAps: ciscoApsCount,
+                    arubaAps: arubaApsCount,
+                    merakiAps: merakiApsCount,
+                    avgRssi: rssiSamples > 0 ? Math.round(rssiSum / rssiSamples) : null,
+                    weakClients,
+                    apCounts: apCountMap
+                }
+            });
+
+            // Prune snapshots > 30 days and strip bulky apCounts > 7 days
+            const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+            await Promise.all([
+                prisma.wirelessTelemetrySnapshot.deleteMany({ where: { timestamp: { lt: thirtyDaysAgo } } }).catch(() => {}),
+                prisma.wirelessTelemetrySnapshot.updateMany({
+                    where: { timestamp: { lt: sevenDaysAgo }, apCounts: { not: null as any } },
+                    data: { apCounts: null as any }
+                }).catch(() => {})
+            ]);
+        } catch (snapErr: any) {
+            console.warn(`[WLC-SYNC] Snapshot telemetry write skipped: ${snapErr?.message || snapErr}`);
+        }
+
         const elapsedSec = ((Date.now() - startMs) / 1000).toFixed(1);
         const msg = `Synced ${allClients.length} wireless clients (Cisco: ${ciscoCount}, Aruba: ${arubaCount}, Meraki: ${merakiCount}) across ${totalAps} APs (${toInsert.length} new/roamed, ${toTouchIds.length} refreshed) in ${elapsedSec}s.`;
         console.log(`[${now.toISOString()}] [WLC-SYNC] ${msg}`);

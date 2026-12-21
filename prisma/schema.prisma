@@ -913,3 +913,22 @@ model SystemSetting {
   updatedBy String?
   updatedAt DateTime @updatedAt
 }
+
+model WirelessTelemetrySnapshot {
+  id               String   @id @default(cuid())
+  timestamp        DateTime @default(now())
+  activeClients    Int
+  uniqueClients24h Int      @default(0)
+  activeAps        Int
+  ciscoClients     Int      @default(0)
+  arubaClients     Int      @default(0)
+  merakiClients    Int      @default(0)
+  ciscoAps         Int      @default(0)
+  arubaAps         Int      @default(0)
+  merakiAps        Int      @default(0)
+  avgRssi          Int?
+  weakClients      Int      @default(0)
+  apCounts         Json?    // { [apName]: activeClientCount } retained for 7d, pruned older
+
+  @@index([timestamp])
+}

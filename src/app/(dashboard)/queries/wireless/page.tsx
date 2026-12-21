@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { PaginationControls } from "@/components/common/PaginationControls";
 import { ToolHelp } from "@/components/ToolHelp";
+import { WirelessFleetTrendCard } from "@/components/wireless/WirelessFleetTrendCard";
 import { EntityEnrichmentDrawer, EntityHoverTrigger, type EntityDrawerTarget } from "@/components/enrichment/EntityEnrichmentDrawer";
 
 function formatTime(iso?: string | null) {
@@ -268,6 +269,7 @@ export default function WirelessMonitorPage() {
                 case "ssids": cmp = (a.ssids || []).join(",").localeCompare((b.ssids || []).join(",")); break;
                 case "avgRssi": cmp = (a.avgRssi ?? -999) - (b.avgRssi ?? -999); break;
                 case "activeClients": cmp = (a.activeClients || 0) - (b.activeClients || 0); break;
+                case "peakClients": cmp = (a.peakClients || 0) - (b.peakClients || 0); break;
                 case "recent7dClients": cmp = (a.recent7dClients || 0) - (b.recent7dClients || 0); break;
                 case "lastSeen": cmp = new Date(a.lastSeen).getTime() - new Date(b.lastSeen).getTime(); break;
                 default: cmp = 0;
@@ -340,9 +342,9 @@ export default function WirelessMonitorPage() {
             const list = activeTab === "dark" ? (data?.goneDarkAps || []) : (data?.busiestAps || []);
             downloadCsv(
                 `wireless_aps_${activeTab}_${stamp}.csv`,
-                ["AP Name", "Controller", "Vendor", "Site", "Floor/IDF", "Active Clients", "7d Unique Clients", "SSIDs", "Last Seen"],
+                ["AP Name", "Controller", "Vendor", "Site", "Floor/IDF", "Active Clients", "Peak Clients", "Avg Clients", "7d Unique Clients", "SSIDs", "Last Seen"],
                 list.map((a: any) => [
-                    a.apName, a.controller, a.vendor, a.site, a.idf, a.activeClients, a.recent7dClients, (a.ssids || []).join("; "), a.lastSeen
+                    a.apName, a.controller, a.vendor, a.site, a.idf, a.activeClients, a.peakClients ?? a.activeClients, a.avgClients ?? a.activeClients, a.recent7dClients, (a.ssids || []).join("; "), a.lastSeen
                 ])
             );
         }
@@ -440,7 +442,11 @@ export default function WirelessMonitorPage() {
                         <Wifi className="w-4 h-4 text-emerald-400" />
                     </div>
                     <div className="mt-1.5 text-2xl font-bold text-emerald-300 font-mono">{summary.activeClients.toLocaleString()}</div>
-                    <div className="text-[10px] text-slate-500 mt-0.5">Latest sync window</div>
+                    <div className="text-[10px] text-slate-400 mt-0.5 font-mono">
+                        {data?.fleetStats?.activeClients
+                            ? `Peak ${data.fleetStats.activeClients.peak.toLocaleString()} • Avg ${data.fleetStats.activeClients.avg.toLocaleString()}`
+                            : "Latest sync window"}
+                    </div>
                     <VendorMetricStrip
                         cisco={data?.vendorSummary?.cisco?.activeClients || 0}
                         aruba={data?.vendorSummary?.aruba?.activeClients || 0}
@@ -454,7 +460,11 @@ export default function WirelessMonitorPage() {
                         <Activity className="w-4 h-4 text-sky-400" />
                     </div>
                     <div className="mt-1.5 text-2xl font-bold text-white font-mono">{summary.uniqueClientsWindow.toLocaleString()}</div>
-                    <div className="text-[10px] text-slate-500 mt-0.5">Distinct wireless MACs</div>
+                    <div className="text-[10px] text-slate-400 mt-0.5 font-mono">
+                        {data?.fleetStats?.uniqueClients24h
+                            ? `24h Peak ${data.fleetStats.uniqueClients24h.peak.toLocaleString()} • Avg ${data.fleetStats.uniqueClients24h.avg.toLocaleString()}`
+                            : "Distinct wireless MACs"}
+                    </div>
                     <VendorMetricStrip
                         cisco={data?.vendorSummary?.cisco?.uniqueClientsWindow || 0}
                         aruba={data?.vendorSummary?.aruba?.uniqueClientsWindow || 0}
@@ -468,7 +478,11 @@ export default function WirelessMonitorPage() {
                         <Radio className="w-4 h-4 text-cyan-400" />
                     </div>
                     <div className="mt-1.5 text-2xl font-bold text-cyan-300 font-mono">{summary.activeAps.toLocaleString()}</div>
-                    <div className="text-[10px] text-slate-500 mt-0.5">{summary.totalApsKnown.toLocaleString()} known (7d)</div>
+                    <div className="text-[10px] text-slate-400 mt-0.5 font-mono">
+                        {data?.fleetStats?.activeAps
+                            ? `Peak ${data.fleetStats.activeAps.peak.toLocaleString()} • Avg ${data.fleetStats.activeAps.avg.toLocaleString()}`
+                            : `${summary.totalApsKnown.toLocaleString()} known (7d)`}
+                    </div>
                     <VendorMetricStrip
                         cisco={data?.vendorSummary?.cisco?.activeAps || 0}
                         aruba={data?.vendorSummary?.aruba?.activeAps || 0}
@@ -522,6 +536,15 @@ export default function WirelessMonitorPage() {
                     />
                 </button>
             </div>
+
+            {/* Fleet Peak / Average Capacity Trend Chart */}
+            {summary.totalApsKnown > 0 && (
+                <WirelessFleetTrendCard
+                    fleetStats={data?.fleetStats}
+                    trend={data?.trend}
+                    windowLabel={windowParam === "live" ? "24H" : windowParam.toUpperCase()}
+                />
+            )}
 
             {/* Controllers + SSIDs + Site Load (3-column summary) */}
             {summary.totalApsKnown > 0 && (
@@ -782,6 +805,7 @@ export default function WirelessMonitorPage() {
                                         <th onClick={() => toggleApSort("ssids")} className="py-2.5 px-3 bg-slate-950 cursor-pointer hover:text-white select-none">SSIDs Observed<span className="text-sky-400">{sortArrow(apSort, "ssids")}</span></th>
                                         <th onClick={() => toggleApSort("avgRssi")} className="py-2.5 px-3 text-right bg-slate-950 cursor-pointer hover:text-white select-none">Avg RF<span className="text-sky-400">{sortArrow(apSort, "avgRssi")}</span></th>
                                         <th onClick={() => toggleApSort("activeClients")} className="py-2.5 px-3 text-right bg-slate-950 cursor-pointer hover:text-white select-none">Active Clients<span className="text-sky-400">{sortArrow(apSort, "activeClients")}</span></th>
+                                        <th onClick={() => toggleApSort("peakClients")} className="py-2.5 px-3 text-right bg-slate-950 cursor-pointer hover:text-white select-none">Peak / Avg<span className="text-sky-400">{sortArrow(apSort, "peakClients")}</span></th>
                                         <th onClick={() => toggleApSort("recent7dClients")} className="py-2.5 px-3 text-right bg-slate-950 cursor-pointer hover:text-white select-none">7d Unique<span className="text-sky-400">{sortArrow(apSort, "recent7dClients")}</span></th>
                                         <th onClick={() => toggleApSort("lastSeen")} className="py-2.5 px-4 text-right bg-slate-950 cursor-pointer hover:text-white select-none">Last Seen<span className="text-sky-400">{sortArrow(apSort, "lastSeen")}</span></th>
                                     </tr>
@@ -792,7 +816,7 @@ export default function WirelessMonitorPage() {
                                             <th className="py-1.5 px-2 bg-slate-900"><input type="text" value={apColFilters.site} onChange={(e) => { setApColFilters(f => ({ ...f, site: e.target.value })); setApPage(1); }} placeholder="Site/IDF..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-sky-500" /></th>
                                             <th className="py-1.5 px-2 bg-slate-900"><input type="text" value={apColFilters.controller} onChange={(e) => { setApColFilters(f => ({ ...f, controller: e.target.value })); setApPage(1); }} placeholder="Vendor/WLC..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-sky-500" /></th>
                                             <th className="py-1.5 px-2 bg-slate-900"><input type="text" value={apColFilters.ssid} onChange={(e) => { setApColFilters(f => ({ ...f, ssid: e.target.value })); setApPage(1); }} placeholder="Filter SSID..." className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-sky-500" /></th>
-                                            <th colSpan={4} className="py-1.5 px-3 text-right bg-slate-900">
+                                            <th colSpan={5} className="py-1.5 px-3 text-right bg-slate-900">
                                                 {activeColFilterCount > 0 && (
                                                     <button type="button" onClick={clearAllFilters} className="text-[10px] text-rose-400 hover:underline font-semibold cursor-pointer">Clear Filters</button>
                                                 )}
@@ -803,7 +827,7 @@ export default function WirelessMonitorPage() {
                                 <tbody className="divide-y divide-slate-800/70 font-mono">
                                     {paginatedAps.length === 0 && (
                                         <tr>
-                                            <td colSpan={9} className="py-10 text-center text-slate-400 font-sans text-xs">
+                                            <td colSpan={10} className="py-10 text-center text-slate-400 font-sans text-xs">
                                                 {activeTab === "dark"
                                                     ? "No gone-dark APs detected for the current filters."
                                                     : "No access points match the active filters."}
@@ -898,6 +922,11 @@ export default function WirelessMonitorPage() {
                                             }`}>
                                                 {ap.activeClients}
                                             </span>
+                                        </td>
+                                        <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                            <span className="text-emerald-300 font-bold">{ap.peakClients ?? ap.activeClients}</span>
+                                            <span className="text-slate-600 mx-1">/</span>
+                                            <span className="text-sky-300">{ap.avgClients ?? ap.activeClients}</span>
                                         </td>
                                         <td className="py-2.5 px-3 text-right text-slate-300">{ap.recent7dClients}</td>
                                         <td className="py-2.5 px-4 text-right text-slate-400">{formatTime(ap.lastSeen)}</td>
