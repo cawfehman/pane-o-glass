@@ -23,7 +23,11 @@ import {
     SlidersHorizontal,
     Lock,
     Unlock,
-    Share2
+    Share2,
+    Bookmark,
+    ChevronDown,
+    Trash2,
+    Plus
 } from "lucide-react";
 import {
     MapScope,
@@ -70,6 +74,20 @@ export default function HierarchicalMapCanvas({
 
     // Per-scope saved offsets map: scopeKey -> { nodeId -> { dx, dy } }
     const [scopeOffsetsMap, setScopeOffsetsMap] = useState<Record<string, Record<string, { dx: number; dy: number }>>>({});
+    const [allSavedViews, setAllSavedViews] = useState<Array<{
+        id: string;
+        name: string;
+        displayName: string;
+        scopeKey: string;
+        isPublic: boolean;
+        isPreset: boolean;
+        createdBy?: string | null;
+        nodeOffsets: Record<string, { dx: number; dy: number }>;
+    }>>([]);
+    const [activePresetName, setActivePresetName] = useState<string | null>(null);
+    const [presetMenuOpen, setPresetMenuOpen] = useState(false);
+    const [newPresetName, setNewPresetName] = useState("");
+    const [newPresetShared, setNewPresetShared] = useState(false);
     const [currentUser, setCurrentUser] = useState<string>("user");
     const [isLocked, setIsLocked] = useState<boolean>(true);
     const [savingBlueprint, setSavingBlueprint] = useState(false);
@@ -113,38 +131,128 @@ export default function HierarchicalMapCanvas({
     const currentScopeKey = getScopeKey(scope);
     const currentOffsets = scopeOffsetsMap[currentScopeKey] || {};
 
-    // Load saved v3 per-scope blueprints from /api/crawler/views
-    // Shared/public blueprints load as base; current user's private layouts override them per profile!
-    useEffect(() => {
-        let cancelled = false;
-        (async () => {
-            try {
-                const res = await fetch(`/api/crawler/views?snapshotId=${encodeURIComponent(snapshotId || "master")}`);
-                if (!res.ok) return;
-                const data = await res.json();
-                if (cancelled || !Array.isArray(data.views)) return;
-                if (data.currentUser) setCurrentUser(String(data.currentUser));
-                const sharedLoaded: Record<string, Record<string, { dx: number; dy: number }>> = {};
-                const personalLoaded: Record<string, Record<string, { dx: number; dy: number }>> = {};
-                for (const v of data.views) {
-                    if (v?.layoutData?.__v === 3 && v.layoutData.scopeKey && v.layoutData.nodeOffsets) {
+    // Load saved v3 per-scope blueprints & named presets from /api/crawler/views
+    const loadSavedViews = useCallback(async (applyInitialOffsets = false) => {
+        try {
+            const res = await fetch(`/api/crawler/views?snapshotId=${encodeURIComponent(snapshotId || "master")}`);
+            if (!res.ok) return;
+            const data = await res.json();
+            if (!Array.isArray(data.views)) return;
+            if (data.currentUser) setCurrentUser(String(data.currentUser));
+
+            const sharedLoaded: Record<string, Record<string, { dx: number; dy: number }>> = {};
+            const personalLoaded: Record<string, Record<string, { dx: number; dy: number }>> = {};
+            const parsedList: typeof allSavedViews = [];
+
+            for (const v of data.views) {
+                if (v?.layoutData?.__v === 3 && v.layoutData.scopeKey && v.layoutData.nodeOffsets) {
+                    const sk = String(v.layoutData.scopeKey);
+                    const isPreset = Boolean(v.layoutData.presetLabel) || String(v.name || "").startsWith("Atlas Preset");
+                    const displayName = v.layoutData.presetLabel
+                        || (String(v.name || "").startsWith("Atlas Blueprint:") ? "Shared Default" : String(v.name || ""));
+                    parsedList.push({
+                        id: v.id,
+                        name: v.name,
+                        displayName,
+                        scopeKey: sk,
+                        isPublic: v.isPublic !== false,
+                        isPreset,
+                        createdBy: v.createdBy || null,
+                        nodeOffsets: v.layoutData.nodeOffsets
+                    });
+                    if (!isPreset) {
                         if (v.isPublic === false) {
-                            personalLoaded[v.layoutData.scopeKey] = v.layoutData.nodeOffsets;
+                            personalLoaded[sk] = v.layoutData.nodeOffsets;
                         } else {
-                            sharedLoaded[v.layoutData.scopeKey] = v.layoutData.nodeOffsets;
+                            sharedLoaded[sk] = v.layoutData.nodeOffsets;
                         }
                     }
                 }
+            }
+
+            setAllSavedViews(parsedList);
+            if (applyInitialOffsets) {
                 const merged = { ...sharedLoaded, ...personalLoaded };
                 if (Object.keys(merged).length > 0) {
                     setScopeOffsetsMap(prev => ({ ...merged, ...prev }));
                 }
-            } catch {
-                // ignore
             }
-        })();
-        return () => { cancelled = true; };
+        } catch {
+            // ignore
+        }
     }, [snapshotId]);
+
+    useEffect(() => {
+        loadSavedViews(true);
+    }, [loadSavedViews]);
+
+    const currentScopePresets = useMemo(
+        () => allSavedViews.filter(v => v.scopeKey === currentScopeKey && (v.isPreset || v.name.startsWith("Atlas Blueprint:"))),
+        [allSavedViews, currentScopeKey]
+    );
+
+    const handleApplyPreset = (preset: (typeof allSavedViews)[0]) => {
+        setScopeOffsetsMap(prev => ({
+            ...prev,
+            [currentScopeKey]: { ...preset.nodeOffsets }
+        }));
+        setActivePresetName(preset.displayName);
+        setPresetMenuOpen(false);
+        setSaveToast(`Loaded "${preset.displayName}"`);
+        setTimeout(() => setSaveToast(null), 2000);
+        setTimeout(() => fitToView(), 40);
+    };
+
+    const handleSaveNamedPreset = async () => {
+        const label = newPresetName.trim();
+        if (!label) return;
+        setSavingBlueprint(true);
+        try {
+            const ownerTag = newPresetShared ? "shared" : currentUser;
+            const viewName = `Atlas Preset [${ownerTag}][${currentScopeKey}]: ${label}`;
+            const res = await fetch("/api/crawler/views", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    name: viewName,
+                    description: `${newPresetShared ? "Shared" : "Personal"} preset "${label}" for ${currentScopeKey}`,
+                    snapshotId: snapshotId || "master",
+                    isPublic: newPresetShared,
+                    layoutData: {
+                        __v: 3,
+                        scopeKey: currentScopeKey,
+                        presetLabel: label,
+                        nodeOffsets: currentOffsets
+                    }
+                })
+            });
+            if (res.ok) {
+                setNewPresetName("");
+                setActivePresetName(label);
+                setSaveToast(`Saved preset "${label}"`);
+                setTimeout(() => setSaveToast(null), 2500);
+                await loadSavedViews(false);
+            }
+        } catch {
+            // ignore
+        } finally {
+            setSavingBlueprint(false);
+        }
+    };
+
+    const handleDeletePreset = async (id: string, label: string) => {
+        try {
+            const res = await fetch(`/api/crawler/views?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+            if (res.ok) {
+                if (activePresetName === label) setActivePresetName(null);
+                setSaveToast(`Deleted preset "${label}"`);
+                setTimeout(() => setSaveToast(null), 2000);
+                await loadSavedViews(false);
+            }
+        } catch {
+            // ignore
+        }
+    };
 
     // Jump directly to a site when located from the left sidebar
     useEffect(() => {
@@ -327,6 +435,8 @@ export default function HierarchicalMapCanvas({
         if (!target) return;
         setSelectedEdge(null);
         setSelectedNodeId(null);
+        setActivePresetName(null);
+        setPresetMenuOpen(false);
         setScope(target);
     };
 
@@ -473,6 +583,116 @@ export default function HierarchicalMapCanvas({
                         {isLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
                         <span>{isLocked ? "Locked" : "Unlocked"}</span>
                     </button>
+
+                    {/* Named Layout Presets Switcher */}
+                    <div className="relative" data-stop-atlas-wheel="true">
+                        <button
+                            type="button"
+                            onClick={() => setPresetMenuOpen(o => !o)}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-semibold border flex items-center gap-1.5 cursor-pointer transition ${
+                                presetMenuOpen || activePresetName
+                                    ? "bg-indigo-950/80 text-indigo-200 border-indigo-500/60"
+                                    : "bg-slate-900 hover:bg-slate-800 text-slate-200 border-slate-700"
+                            }`}
+                            title="Switch between saved personal/shared layout presets or save the current arrangement"
+                        >
+                            <Bookmark className="w-3.5 h-3.5 text-indigo-400" />
+                            <span className="max-w-[130px] truncate">{activePresetName || "Layouts"}</span>
+                            {currentScopePresets.length > 0 && (
+                                <span className="px-1 py-0.2 rounded bg-indigo-500/20 text-indigo-300 text-[10px] font-mono">
+                                    {currentScopePresets.length}
+                                </span>
+                            )}
+                            <ChevronDown className="w-3 h-3 text-slate-400" />
+                        </button>
+
+                        {presetMenuOpen && (
+                            <div className="absolute right-0 top-full mt-1.5 z-50 w-72 rounded-xl bg-slate-900 border border-slate-700 shadow-2xl p-3 space-y-2.5 text-xs">
+                                <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+                                    <span className="font-bold text-slate-200 text-[11px] uppercase tracking-wider">Layout Presets</span>
+                                    <button type="button" onClick={() => setPresetMenuOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
+                                        <X className="w-3.5 h-3.5" />
+                                    </button>
+                                </div>
+
+                                <div className="space-y-1 max-h-44 overflow-y-auto custom-scrollbar">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setActivePresetName(null);
+                                            setPresetMenuOpen(false);
+                                            handleResetScopeLayout();
+                                        }}
+                                        className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-800 text-slate-300 flex items-center justify-between cursor-pointer"
+                                    >
+                                        <span>Auto-Layout (Default Grid)</span>
+                                        <RotateCcw className="w-3 h-3 text-slate-500" />
+                                    </button>
+
+                                    {currentScopePresets.map(p => (
+                                        <div key={p.id} className="flex items-center justify-between gap-1 px-2 py-1.5 rounded-lg hover:bg-slate-800/80 group">
+                                            <button
+                                                type="button"
+                                                onClick={() => handleApplyPreset(p)}
+                                                className="flex-1 text-left min-w-0 cursor-pointer"
+                                            >
+                                                <div className="font-semibold text-white truncate flex items-center gap-1.5">
+                                                    <span className="truncate">{p.displayName}</span>
+                                                    <span className={`px-1 py-0.2 rounded text-[9px] font-mono border shrink-0 ${
+                                                        p.isPublic
+                                                            ? "bg-sky-500/15 text-sky-300 border-sky-500/30"
+                                                            : "bg-purple-500/15 text-purple-300 border-purple-500/30"
+                                                    }`}>
+                                                        {p.isPublic ? "Shared" : "Personal"}
+                                                    </span>
+                                                </div>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleDeletePreset(p.id, p.displayName)}
+                                                className="p-1 text-slate-500 hover:text-rose-400 opacity-0 group-hover:opacity-100 cursor-pointer shrink-0"
+                                                title="Delete preset"
+                                            >
+                                                <Trash2 className="w-3 h-3" />
+                                            </button>
+                                        </div>
+                                    ))}
+                                </div>
+
+                                <div className="pt-2 border-t border-slate-800 space-y-2">
+                                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Save Current As Preset</div>
+                                    <input
+                                        type="text"
+                                        value={newPresetName}
+                                        onChange={(e) => setNewPresetName(e.target.value)}
+                                        onKeyDown={(e) => { if (e.key === "Enter") handleSaveNamedPreset(); }}
+                                        placeholder="e.g. WAN Failover, Exec View..."
+                                        className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-indigo-500"
+                                    />
+                                    <div className="flex items-center justify-between gap-2">
+                                        <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                                            <input
+                                                type="checkbox"
+                                                checked={newPresetShared}
+                                                onChange={(e) => setNewPresetShared(e.target.checked)}
+                                                className="accent-sky-500 cursor-pointer"
+                                            />
+                                            <span>Share with all users</span>
+                                        </label>
+                                        <button
+                                            type="button"
+                                            onClick={handleSaveNamedPreset}
+                                            disabled={!newPresetName.trim() || savingBlueprint}
+                                            className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                        >
+                                            <Plus className="w-3 h-3" />
+                                            <span>Save</span>
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                    </div>
 
                     {hasCustomOffsets && (
                         <>
