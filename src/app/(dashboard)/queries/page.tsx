@@ -40,6 +40,22 @@ export default async function QueriesPage() {
             icon: <Wifi size={24} className="text-cyan-400" />
         },
         {
+            id: 'voice',
+            category: 'Perimeter & Access',
+            title: "Cisco Voice & Unity Triage",
+            href: "/queries/voice",
+            description: "Search CUBE/VGW call history (CDR) by calling/called number or correlation ID, decode Q.850 disconnect causes, and inspect Cisco Unity VMREST audit failures.",
+            icon: <Server size={24} className="text-emerald-400" />
+        },
+        {
+            id: 'protocol-hygiene',
+            category: 'Threat & Mail Telemetry',
+            title: "Protocol Hygiene & Legacy Crypto",
+            href: "/queries/protocol-hygiene",
+            description: "Enterprise-wide deprecation radar powered by Vectra Stream metadata: Legacy TLS (< 1.2), Cleartext LDAP, Weak SSH, and NTLM failure hotspots.",
+            icon: <Shield size={24} className="text-rose-400" />
+        },
+        {
             id: 'crawler',
             category: 'Perimeter & Access',
             title: "Enterprise Network",

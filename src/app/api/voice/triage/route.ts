@@ -1,0 +1,294 @@
+import { NextRequest, NextResponse } from "next/server";
+import https from "https";
+import axios from "axios";
+import { auth } from "@/lib/auth";
+import { hasPermission } from "@/app/actions/permissions";
+import { logAudit } from "@/lib/audit";
+
+export const dynamic = "force-dynamic";
+
+const httpsAgent = new https.Agent({ rejectUnauthorized: false });
+const OG_VOICE_STREAM_ID = process.env.OG_GRAYLOG_VOICE_STREAM_ID || "5d027c9fb20902c955023133";
+const OG_UNITY_STREAM_ID = process.env.OG_GRAYLOG_UNITY_STREAM_ID || "69331fdc5ea0bf2cfd1cc744";
+
+const WINDOW_SECONDS: Record<string, number> = {
+    "1h": 60 * 60,
+    "24h": 24 * 60 * 60,
+    "7d": 7 * 24 * 60 * 60
+};
+
+// Cisco IOS VOIPAAA DisconnectCause is logged in hex (Q.850 cause codes)
+const Q850_CAUSES: Record<string, { label: string; isNormal: boolean }> = {
+    "10": { label: "Normal Clearing (16)", isNormal: true },
+    "11": { label: "User Busy (17)", isNormal: true },
+    "12": { label: "No User Responding (18)", isNormal: false },
+    "13": { label: "No Answer (19)", isNormal: true },
+    "15": { label: "Call Rejected (21)", isNormal: false },
+    "1C": { label: "Invalid Number Format (28)", isNormal: false },
+    "1F": { label: "Normal, Unspecified (31)", isNormal: true },
+    "22": { label: "No Circuit / Channel Available (34)", isNormal: false },
+    "26": { label: "Network Out of Order (38)", isNormal: false },
+    "29": { label: "Temporary Failure (41)", isNormal: false },
+    "2A": { label: "Switching Equipment Congestion (42)", isNormal: false },
+    "2C": { label: "Requested Channel Unavailable (44)", isNormal: false },
+    "2F": { label: "Resource Unavailable (47)", isNormal: false },
+    "3F": { label: "Service/Option Not Available (63)", isNormal: false },
+    "41": { label: "Bearer Capability Not Implemented (65)", isNormal: false },
+    "58": { label: "Incompatible Destination / Codec (88)", isNormal: false },
+    "66": { label: "Recovery on Timer Expiry (102)", isNormal: false },
+    "6F": { label: "Protocol Error (111)", isNormal: false },
+    "7F": { label: "Interworking Unspecified (127)", isNormal: false },
+    "1": { label: "Unallocated / Unassigned Number (1)", isNormal: false },
+    "3": { label: "No Route to Destination (3)", isNormal: false }
+};
+
+function decodeDisconnectCause(rawCode?: string | null): { code: string | null; label: string; isNormal: boolean } {
+    if (!rawCode) return { code: null, label: "—", isNormal: true };
+    const clean = rawCode.trim().toUpperCase().replace(/^0X/, "").replace(/^0+/, "") || "0";
+    const match = Q850_CAUSES[clean];
+    if (match) return { code: clean, label: match.label, isNormal: match.isNormal };
+    return { code: clean, label: `Cause 0x${clean}`, isNormal: clean === "0" };
+}
+
+function getOgGraylogConfig() {
+    const baseUrl = (process.env.OG_GRAYLOG_URL || "https://graylog.cooperhealth.edu:9000").replace(/^"|"$/g, "").replace(/\/$/, "");
+    const rawToken = (process.env.OG_GRAYLOG_API_TOKEN || "").replace(/^"|"$/g, "");
+    if (!baseUrl || !rawToken) return null;
+    const authHeader = "Basic " + Buffer.from(rawToken.includes(":") ? rawToken : `${rawToken}:token`).toString("base64");
+    return { baseUrl, authHeader };
+}
+
+export async function GET(request: NextRequest) {
+    try {
+        const session = await auth();
+        const role = (session?.user as any)?.role || "USER";
+        const userId = session?.user?.id;
+        if (!session?.user) {
+            return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        }
+        if (!(await hasPermission(role, "voice", userId))) {
+            return NextResponse.json({ error: "Forbidden: Cisco Voice permission required" }, { status: 403 });
+        }
+
+        const { searchParams } = new URL(request.url);
+        const tab = (searchParams.get("tab") || "cdr").toLowerCase();
+        const windowKey = WINDOW_SECONDS[searchParams.get("window") || "24h"] ? (searchParams.get("window") || "24h") : "24h";
+        const rangeSeconds = WINDOW_SECONDS[windowKey];
+        const q = (searchParams.get("q") || "").trim();
+        const gateway = (searchParams.get("gateway") || "").trim();
+        const failuresOnly = searchParams.get("failuresOnly") === "1";
+        const isExport = searchParams.get("export") === "1";
+
+        const cfg = getOgGraylogConfig();
+        if (!cfg) {
+            return NextResponse.json({
+                configured: false,
+                tab,
+                window: windowKey,
+                totalEvents: 0,
+                rows: [],
+                warning: "OG Graylog API token is not configured in environment."
+            });
+        }
+
+        if (tab === "unity") {
+            const parts: string[] = [];
+            if (q) {
+                const escaped = q.replace(/"/g, '\\"');
+                parts.push(`"${escaped}"`);
+            }
+            if (failuresOnly) {
+                parts.push(`"EventStatus=Failure"`);
+            }
+            const query = parts.length > 0 ? parts.join(" AND ") : "*";
+
+            const params = new URLSearchParams({
+                query,
+                range: String(rangeSeconds),
+                filter: `streams:${OG_UNITY_STREAM_ID}`,
+                limit: "500",
+                sort: "timestamp:desc"
+            });
+
+            const res = await axios.get(`${cfg.baseUrl}/api/search/universal/relative?${params.toString()}`, {
+                httpsAgent,
+                headers: {
+                    Authorization: cfg.authHeader,
+                    Accept: "application/json",
+                    "X-Requested-By": "pane-o-glass"
+                },
+                timeout: 15000
+            });
+
+            const msgs = Array.isArray(res.data?.messages) ? res.data.messages.map((m: any) => m.message || {}) : [];
+            const rows = msgs.map((m: any, idx: number) => {
+                const raw = String(m.message || "");
+                const grab = (k: string) => {
+                    const match = raw.match(new RegExp(`\\[${k}=([^\\]]+)\\]`, "i"));
+                    return match ? match[1].trim() : null;
+                };
+                const eventStatus = grab("EventStatus") || "Unknown";
+                return {
+                    id: `${m.timestamp || idx}-${idx}`,
+                    timestamp: String(m.timestamp || ""),
+                    userId: grab("UserID") || "—",
+                    eventType: grab("EventType") || "AdministrativeEvent",
+                    resource: grab("ResourceAccessed") || "—",
+                    status: eventStatus,
+                    isFailure: eventStatus.toLowerCase() === "failure",
+                    clientAddress: grab("ClientAddress") || "—",
+                    severity: grab("Severity") || String(m.level ?? ""),
+                    rawMessage: raw.replace(/\s+/g, " ").slice(0, 320)
+                };
+            });
+
+            logAudit(
+                isExport ? "VOICE_EXPORT" : "VOICE_CDR_QUERY",
+                `${isExport ? "Exported" : "Queried"} Cisco Unity Audit (${windowKey}, q="${q || "all"}"): ${rows.length} events`,
+                userId
+            ).catch(() => {});
+
+            return NextResponse.json({
+                configured: true,
+                tab: "unity",
+                window: windowKey,
+                totalEvents: Number(res.data?.total_results ?? rows.length),
+                rows
+            });
+        }
+
+        // Default: CUBE / VGW Call History (CDR)
+        const parts: string[] = [];
+        if (q) {
+            const digitsOnly = q.replace(/[^\d]/g, "");
+            const escaped = q.replace(/"/g, '\\"');
+            if (digitsOnly.length >= 4 && digitsOnly.length <= 15 && digitsOnly === q.replace(/[\s\-().+]/g, "")) {
+                parts.push(`(calling_number:*${digitsOnly}* OR called_number:*${digitsOnly}* OR "${digitsOnly}")`);
+            } else {
+                parts.push(`("${escaped}" OR feature_correlation_id:"${escaped}")`);
+            }
+        }
+        if (gateway) {
+            parts.push(`source:"${gateway.replace(/"/g, '\\"')}"`);
+        }
+        const query = parts.length > 0 ? parts.join(" AND ") : "*";
+
+        const params = new URLSearchParams({
+            query,
+            range: String(rangeSeconds),
+            filter: `streams:${OG_VOICE_STREAM_ID}`,
+            limit: "800",
+            sort: "timestamp:desc"
+        });
+
+        const res = await axios.get(`${cfg.baseUrl}/api/search/universal/relative?${params.toString()}`, {
+            httpsAgent,
+            headers: {
+                Authorization: cfg.authHeader,
+                Accept: "application/json",
+                "X-Requested-By": "pane-o-glass"
+            },
+            timeout: 15000
+        });
+
+        const msgs = Array.isArray(res.data?.messages) ? res.data.messages.map((m: any) => m.message || {}) : [];
+
+        // Group legs by ConnectionId / feature_correlation_id
+        const callsMap = new Map<string, any>();
+        const gatewaysSet = new Set<string>();
+
+        for (const m of msgs) {
+            const raw = String(m.message || "");
+            const srcGw = String(m.source || "unknown").replace(/:$/, "");
+            if (srcGw) gatewaysSet.add(srcGw);
+
+            const connMatch = raw.match(/ConnectionId\s+([A-Fa-f0-9]+)/i) || raw.match(/fcid:([A-Fa-f0-9]+)/i);
+            const corrId = String(m.feature_correlation_id || (connMatch ? connMatch[1] : "") || "").trim() || `${srcGw}-${m.timestamp}`;
+
+            const callingMatch = raw.match(/cgn:([^\s,]+)/i);
+            const calledMatch = raw.match(/cdn:([^\s,]+)/i) || raw.match(/PeerAddress\s+([^\s,]+)/i);
+            const causeMatch = raw.match(/DisconnectCause\s+([0-9A-Fa-f]+)/i);
+            const causeTextMatch = raw.match(/DisconnectText\s+([^,]+)/i);
+            const legTypeMatch = raw.match(/CallLegType\s+(\d+)/i);
+            const setupMatch = raw.match(/SetupTime\s+([^,]+)/i);
+            const connectMatch = raw.match(/ConnectTime\s+([^,]+)/i);
+            const discMatch = raw.match(/DisconnectTime\s+([^,]+)/i);
+
+            const callingNumber = String(m.calling_number || (callingMatch ? callingMatch[1] : "") || "").trim() || null;
+            const calledNumber = String(m.called_number || (calledMatch ? calledMatch[1] : "") || "").trim() || null;
+            const decodedCause = decodeDisconnectCause(causeMatch ? causeMatch[1] : null);
+            const causeLabel = causeTextMatch ? `${causeTextMatch[1].trim()} (${decodedCause.code || ""})` : decodedCause.label;
+
+            const legEntry = {
+                timestamp: String(m.timestamp || ""),
+                gateway: srcGw,
+                eventType: raw.includes("VOIP_CALL_HISTORY") ? "CALL_HISTORY" : raw.includes("VOIP_FEAT_HISTORY") ? "FEAT_HISTORY" : "SYSLOG",
+                legType: legTypeMatch ? (legTypeMatch[1] === "2" ? "VoIP/SIP" : legTypeMatch[1] === "1" ? "POTS/TDM" : `Leg ${legTypeMatch[1]}`) : null,
+                featureName: m.feature_name || null,
+                causeCode: decodedCause.code,
+                causeLabel: decodedCause.code ? causeLabel : null,
+                setupTime: setupMatch ? setupMatch[1].trim() : null,
+                connectTime: connectMatch ? connectMatch[1].trim() : null,
+                disconnectTime: discMatch ? discMatch[1].trim() : null,
+                raw: raw.replace(/\s+/g, " ").slice(0, 340)
+            };
+
+            const existing = callsMap.get(corrId);
+            if (!existing) {
+                callsMap.set(corrId, {
+                    correlationId: corrId,
+                    gateway: srcGw,
+                    callingNumber,
+                    calledNumber,
+                    causeCode: decodedCause.code,
+                    causeLabel: decodedCause.code ? causeLabel : "In-Progress / Feature",
+                    isAbnormal: Boolean(decodedCause.code && !decodedCause.isNormal),
+                    timestamp: String(m.timestamp || ""),
+                    legCount: 1,
+                    legs: [legEntry]
+                });
+            } else {
+                existing.legCount += 1;
+                existing.legs.push(legEntry);
+                if (!existing.callingNumber && callingNumber) existing.callingNumber = callingNumber;
+                if (!existing.calledNumber && calledNumber) existing.calledNumber = calledNumber;
+                if (!existing.causeCode && decodedCause.code) {
+                    existing.causeCode = decodedCause.code;
+                    existing.causeLabel = causeLabel;
+                    existing.isAbnormal = !decodedCause.isNormal;
+                } else if (decodedCause.code && !decodedCause.isNormal) {
+                    existing.isAbnormal = true;
+                    existing.causeCode = decodedCause.code;
+                    existing.causeLabel = causeLabel;
+                }
+                if (String(m.timestamp || "") > existing.timestamp) {
+                    existing.timestamp = String(m.timestamp || "");
+                }
+            }
+        }
+
+        let rows = Array.from(callsMap.values()).sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+        if (failuresOnly) {
+            rows = rows.filter(r => r.isAbnormal);
+        }
+
+        logAudit(
+            isExport ? "VOICE_EXPORT" : "VOICE_CDR_QUERY",
+            `${isExport ? "Exported" : "Queried"} Cisco Voice CDR (${windowKey}, q="${q || "all"}"): ${rows.length} calls (${msgs.length} raw legs)`,
+            userId
+        ).catch(() => {});
+
+        return NextResponse.json({
+            configured: true,
+            tab: "cdr",
+            window: windowKey,
+            totalEvents: Number(res.data?.total_results ?? msgs.length),
+            gateways: Array.from(gatewaysSet).sort(),
+            abnormalCount: rows.filter(r => r.isAbnormal).length,
+            rows
+        });
+    } catch (err: any) {
+        console.error("[VOICE-TRIAGE] Error:", err);
+        return NextResponse.json({ error: err.message || "Failed to query Cisco Voice / Unity logs" }, { status: 500 });
+    }
+}

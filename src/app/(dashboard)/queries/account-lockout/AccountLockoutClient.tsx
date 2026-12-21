@@ -210,6 +210,13 @@ interface LockoutInvestigationResult {
     latestLockoutTimestamp: string | null;
     totalFailureEvents: number;
     passwordChangeActivity?: PasswordChangeActivity;
+    specOpsRejections?: Array<{
+        timestamp: string;
+        username: string;
+        domainController: string;
+        failedRules: string[];
+        summary: string;
+    }>;
     unlockActivity?: UnlockActivity;
     rootCauseCategory: string;
     executiveSummary: string;
@@ -1663,6 +1670,39 @@ export default function AccountLockoutClient() {
                                     )}
                                     <span> Originating machine <strong className="text-cyan-300 font-mono">{data.primaryCulprit.callerName}</strong> is attempting authentication with outdated credentials.</span>
                                 </p>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* SpecOps Password Policy Rejections Banner */}
+                    {Array.isArray(data.specOpsRejections) && data.specOpsRejections.length > 0 && (
+                        <div className="p-3.5 rounded-xl border border-violet-500/40 bg-violet-950/20 text-xs flex items-start gap-3 shadow-sm">
+                            <KeyRound size={18} className="text-violet-400 shrink-0 mt-0.5" />
+                            <div className="space-y-2 flex-1">
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <span className="font-bold text-violet-300 uppercase tracking-wide text-[11px]">
+                                        SpecOps Password Policy Rejections ({data.specOpsRejections.length} recent attempt{data.specOpsRejections.length === 1 ? "" : "s"})
+                                    </span>
+                                    <span className="text-[10px] font-mono text-violet-300/80">
+                                        Last: {new Date(data.specOpsRejections[0].timestamp).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                                    </span>
+                                </div>
+                                <div className="space-y-1.5">
+                                    {data.specOpsRejections.slice(0, 5).map((rej, idx) => (
+                                        <div key={idx} className="p-2 rounded-lg bg-slate-950/60 border border-violet-500/20 flex flex-wrap items-center justify-between gap-2">
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                {rej.failedRules.map((rule, rIdx) => (
+                                                    <span key={rIdx} className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-200 border border-rose-500/40">
+                                                        {rule}
+                                                    </span>
+                                                ))}
+                                            </div>
+                                            <span className="text-[10px] font-mono text-zinc-400">
+                                                {new Date(rej.timestamp).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })} • {rej.domainController}
+                                            </span>
+                                        </div>
+                                    ))}
+                                </div>
                             </div>
                         </div>
                     )}

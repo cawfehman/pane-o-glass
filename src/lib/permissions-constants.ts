@@ -19,6 +19,8 @@ export const TOOLS = [
     { id: 'account-lockout', name: 'Account Lockout Investigator' },
     { id: 'meraki', name: 'Cisco Meraki Infrastructure' },
     { id: 'wireless', name: 'Enterprise Wireless Monitor' },
+    { id: 'protocol-hygiene', name: 'Protocol Hygiene & Legacy Crypto' },
+    { id: 'voice', name: 'Cisco Voice & Unity Triage' },
     { id: 'api-keys', name: 'API Key Management' }
 ];
 
@@ -45,5 +47,7 @@ export const SYSTEM_DEFAULT_PERMISSIONS_MAP: Record<string, Record<string, boole
     'account-lockout': { ADMIN: true, ANALYST: true, IAM: true, NETWORK: true, DESKTOP: true, SYSTEMS: true, USER: false },
     'meraki': { ADMIN: true, ANALYST: false, IAM: false, NETWORK: true, DESKTOP: false, SYSTEMS: false, USER: false },
     'wireless': { ADMIN: true, ANALYST: false, IAM: false, NETWORK: true, DESKTOP: false, SYSTEMS: false, USER: false },
+    'protocol-hygiene': { ADMIN: true, ANALYST: true, IAM: false, NETWORK: false, DESKTOP: false, SYSTEMS: false, USER: false },
+    'voice': { ADMIN: true, ANALYST: false, IAM: false, NETWORK: true, DESKTOP: false, SYSTEMS: false, USER: false },
     'api-keys': { ADMIN: true, ANALYST: false, IAM: false, NETWORK: false, DESKTOP: false, SYSTEMS: false, USER: false }
 };

@@ -21,6 +21,7 @@ const httpsAgent = new https.Agent({
 
 export const OG_GRAYLOG_AD_STREAM_ID = "5d72ac00b209026ab42decf9";
 export const OG_GRAYLOG_ISE_STREAM_ID = "60ff11b8950aa8572f333457";
+export const OG_GRAYLOG_SPECOPS_STREAM_ID = process.env.OG_GRAYLOG_SPECOPS_STREAM_ID || "694318555ea0bf2cfd3323cf";
 
 export interface AdUserDetails {
     exists: boolean;
@@ -268,6 +269,13 @@ export interface LockoutInvestigationResult {
     events: AdSecurityEvent[];
     lifecycleHistory: AccountLifecycleHistoryItem[];
     edgeAccess?: AccountEdgeAccess;
+    specOpsRejections?: Array<{
+        timestamp: string;
+        username: string;
+        domainController: string;
+        failedRules: string[];
+        summary: string;
+    }>;
     queriedSources: {
         adGraylogStream: string;
         imprivataGraylogStream?: string;
@@ -1404,6 +1412,10 @@ export async function investigateAccountLockout(
 
     // 5. Construct Chronological Timeline Buckets (grouped by ~15m or 1h intervals)
     const timeline = buildTimelineBuckets(events, rangeHours);
+    const specOpsRejections = await querySpecOpsRejections(
+        [canonicalUser, adUserDetails?.sAMAccountName || ""].filter(Boolean),
+        rangeHours
+    ).catch(() => []);
 
     return {
         searchedUser: canonicalUser,
@@ -1439,6 +1451,7 @@ export async function investigateAccountLockout(
         events,
         lifecycleHistory,
         edgeAccess,
+        specOpsRejections,
         queriedSources: {
             adGraylogStream: OG_GRAYLOG_AD_STREAM_ID,
             imprivataGraylogStream: OG_GRAYLOG_IMPRIVATA_RADIUS_STREAM_ID,
@@ -1449,6 +1462,72 @@ export async function investigateAccountLockout(
             imprivataEssoEventsCount: imprivataDetails?.essoEvents.length || 0
         }
     };
+}
+
+/**
+ * Queries OG Graylog SpecOps Password Policy stream for rejected password change attempts.
+ */
+async function querySpecOpsRejections(usernames: string[], rangeHours: number) {
+    const ogUrl = (process.env.OG_GRAYLOG_URL || "https://graylog.cooperhealth.edu:9000").replace(/\/$/, "");
+    const ogToken = process.env.OG_GRAYLOG_API_TOKEN || "";
+    if (!ogToken || usernames.length === 0) return [];
+
+    const authHeader = "Basic " + Buffer.from(`${ogToken}:token`).toString("base64");
+    const uniqueUsers = Array.from(new Set(usernames.map(u => u.trim()).filter(Boolean)));
+    const userQuery = uniqueUsers.map(u => `(username:"${u}" OR "${u}")`).join(" OR ");
+    const rangeSeconds = Math.max(rangeHours, 72) * 3600;
+
+    const params = new URLSearchParams({
+        query: userQuery,
+        range: String(rangeSeconds),
+        filter: `streams:${OG_GRAYLOG_SPECOPS_STREAM_ID}`,
+        limit: "20",
+        sort: "timestamp:desc"
+    });
+
+    try {
+        const res = await axios.get(`${ogUrl}/api/search/universal/relative?${params.toString()}`, {
+            httpsAgent,
+            headers: {
+                Authorization: authHeader,
+                Accept: "application/json",
+                "X-Requested-By": "pane-o-glass"
+            },
+            timeout: 6000
+        });
+        const msgs = Array.isArray(res.data?.messages) ? res.data.messages : [];
+        return msgs.map((item: any) => {
+            const m = item?.message || {};
+            const raw = String(m.message || "");
+            const failedRules: string[] = [];
+            const isFailed = (val: any) => val === false || String(val || "").toLowerCase() === "false" || String(val || "").toLowerCase() === "failed";
+
+            if (isFailed(m.password_history_10) || /PasswordHistory:\d+:FALSE/i.test(raw)) failedRules.push("Password History (last 10)");
+            if (isFailed(m.min_length) || /MinLength:\d+:FALSE/i.test(raw)) failedRules.push("Minimum Length");
+            if (isFailed(m.req_char_groups) || /ReqCharGroups:\d+:FALSE/i.test(raw)) failedRules.push("Character Complexity");
+            if (isFailed(m.disallow_incremental) || /DisallowIncremental:\d+:FALSE/i.test(raw)) failedRules.push("Incremental Password");
+            if (isFailed(m.disallow_username) || /DisallowUsername:[^:\s]*:FALSE/i.test(raw)) failedRules.push("Contains Username");
+            if (isFailed(m.minimum_password_age) || /MinimumPasswordAge:\d+:FALSE/i.test(raw)) failedRules.push("Minimum Password Age");
+            if (isFailed(m.max_common_substring_current) || /MaxCommonSubstring[^:\s]*:FALSE/i.test(raw)) failedRules.push("Too Similar to Current Password");
+            if (isFailed(m.min_changed_chars_by_position) || /MinChangedChars[^:\s]*:FALSE/i.test(raw)) failedRules.push("Not Enough Changed Characters");
+            if (m.dict_filename || /Dictionary[^:\s]*:FALSE/i.test(raw)) {
+                failedRules.push(m.dict_filename ? `Breached/Dictionary Word (${m.dict_filename})` : "Breached/Dictionary Word");
+            }
+            if (failedRules.length === 0) {
+                failedRules.push("SpecOps Password Policy Violation");
+            }
+
+            return {
+                timestamp: String(m.timestamp || new Date().toISOString()),
+                username: String(m.username || uniqueUsers[0]),
+                domainController: String(m.source || m.winlog_computer_name || "Domain Controller"),
+                failedRules,
+                summary: raw.replace(/\s+/g, " ").slice(0, 260)
+            };
+        });
+    } catch {
+        return [];
+    }
 }
 
 /**

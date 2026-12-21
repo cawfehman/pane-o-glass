@@ -300,6 +300,12 @@ export async function getPermissionsForRole(role: string) {
         if ((roleUpper === 'ADMIN' || roleUpper === 'NETWORK') && !configured.has('wireless')) {
             allowedTools.add('wireless');
         }
+        if ((roleUpper === 'ADMIN' || roleUpper === 'ANALYST') && !configured.has('protocol-hygiene')) {
+            allowedTools.add('protocol-hygiene');
+        }
+        if ((roleUpper === 'ADMIN' || roleUpper === 'NETWORK') && !configured.has('voice')) {
+            allowedTools.add('voice');
+        }
 
         return Array.from(allowedTools);
     } catch (error) {
@@ -422,6 +428,8 @@ export async function hasPermission(role: string, toolId: string, userId?: strin
         if (toolId === 'hibp-account' && (roleUpper === 'IAM' || roleUpper === 'USER')) return true;
         if (toolId === 'meraki' && (roleUpper === 'ADMIN' || roleUpper === 'NETWORK')) return true;
         if (toolId === 'wireless' && (roleUpper === 'ADMIN' || roleUpper === 'NETWORK')) return true;
+        if (toolId === 'protocol-hygiene' && (roleUpper === 'ADMIN' || roleUpper === 'ANALYST')) return true;
+        if (toolId === 'voice' && (roleUpper === 'ADMIN' || roleUpper === 'NETWORK')) return true;
 
         return false;
     } catch (error) {

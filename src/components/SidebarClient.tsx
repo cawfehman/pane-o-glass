@@ -6,7 +6,7 @@ import {
     LayoutDashboard, Wrench, Shield, Server, Network, Lock, 
     ShieldAlert, ShieldCheck, Globe, Map, Users, Key, 
     ClipboardList, Activity, MessageSquare, Mail, BellRing, FileText, Layers,
-    DownloadCloud, Link2, UserX, Archive, Cloud, Wifi
+    DownloadCloud, Link2, UserX, Archive, Cloud, Wifi, PhoneCall
 } from "lucide-react";
 import packageJson from "../../package.json";
 import FeedbackModal from "./FeedbackModal";
@@ -67,7 +67,7 @@ export default function SidebarClient({ role, permissions = [] }: { role: string
                     {(isAnalyst || permissions.length > 0) && (
                         <>
                             {/* Perimeter & Access Group */}
-                            {(hasPermission('firewall') || hasPermission('meraki') || hasPermission('wireless') || hasPermission('crawler') || hasPermission('ise') || hasPermission('ise-tacacs') || hasPermission('account-lockout')) && (
+                            {(hasPermission('firewall') || hasPermission('meraki') || hasPermission('wireless') || hasPermission('crawler') || hasPermission('voice') || hasPermission('ise') || hasPermission('ise-tacacs') || hasPermission('account-lockout')) && (
                                 <>
                                     <div className="nav-section mt-3">Perimeter & Access</div>
                                     <div className={isCollapsed ? "flex flex-col gap-1" : "ml-4 flex flex-col gap-1"}>
@@ -102,6 +102,17 @@ export default function SidebarClient({ role, permissions = [] }: { role: string
                                             >
                                                 <Wifi size={18} className="shrink-0 text-cyan-400" />
                                                 <span className="nav-text">Enterprise Wireless</span>
+                                            </Link>
+                                        )}
+                                        {hasPermission('voice') && (
+                                            <Link 
+                                                href="/queries/voice" 
+                                                onClick={closeMobile}
+                                                title={isCollapsed ? "Cisco Voice & Unity Triage" : undefined}
+                                                className={`nav-link text-[0.9rem] ${pathname.startsWith("/queries/voice") ? "active" : ""}`}
+                                            >
+                                                <PhoneCall size={18} className="shrink-0 text-emerald-400" />
+                                                <span className="nav-text">Cisco Voice &amp; Unity</span>
                                             </Link>
                                         )}
                                         {hasPermission('crawler') && (
@@ -195,10 +206,21 @@ export default function SidebarClient({ role, permissions = [] }: { role: string
                             )}
 
                             {/* Threat Intelligence & Telemetry Group */}
-                            {(hasPermission('hibp-account') || hasPermission('hibp-domain') || hasPermission('threat-intel') || hasPermission('ironport') || hasPermission('bec') || hasPermission('etd') || hasPermission('netscaler') || hasPermission('notification-center')) && (
+                            {(hasPermission('protocol-hygiene') || hasPermission('hibp-account') || hasPermission('hibp-domain') || hasPermission('threat-intel') || hasPermission('ironport') || hasPermission('bec') || hasPermission('etd') || hasPermission('netscaler') || hasPermission('notification-center')) && (
                                 <>
                                     <div className="nav-section mt-3">Threat & Mail Telemetry</div>
                                     <div className={isCollapsed ? "flex flex-col gap-1" : "ml-4 flex flex-col gap-1"}>
+                                    {hasPermission('protocol-hygiene') && (
+                                        <Link 
+                                            href="/queries/protocol-hygiene" 
+                                            onClick={closeMobile}
+                                            title={isCollapsed ? "Protocol Hygiene & Legacy Crypto" : undefined}
+                                            className={`nav-link text-[0.9rem] ${pathname.startsWith("/queries/protocol-hygiene") ? "active" : ""}`}
+                                        >
+                                            <Lock size={18} className="shrink-0 text-rose-400" />
+                                            <span className="nav-text">Protocol Hygiene</span>
+                                        </Link>
+                                    )}
                                     {hasPermission('hibp-account') && (
                                         <Link 
                                             href="/queries/hibp/account" 
