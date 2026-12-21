@@ -1,3 +1,4 @@
+import "dotenv/config";
 import { runPeriodicHealthSweep } from '../../src/lib/vpn-ping-service';
 import { prisma } from '../../src/lib/prisma';
 
