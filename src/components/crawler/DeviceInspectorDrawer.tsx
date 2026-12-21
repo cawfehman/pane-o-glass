@@ -29,7 +29,9 @@ import {
     Phone,
     Filter,
     ShieldAlert,
-    Terminal
+    Terminal,
+    Copy,
+    Check
 } from "lucide-react";
 import { CrawlIcon } from "./CrawlIcon";
 import { detectSwitchStack, parseFloorFromIdf } from "./TopologyGraph";
@@ -272,6 +274,14 @@ export default function DeviceInspectorDrawer({
     const [overrideReason, setOverrideReason] = useState("");
     const [excludeFromTopology, setExcludeFromTopology] = useState(false);
     const [excludeFromCrawl, setExcludeFromCrawl] = useState(false);
+    const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+    const copyToClipboard = (value: string, key: string) => {
+        if (!value) return;
+        navigator.clipboard?.writeText(value).catch(() => {});
+        setCopiedKey(key);
+        setTimeout(() => setCopiedKey(prev => (prev === key ? null : prev)), 1500);
+    };
     const [cleanupEmptySite, setCleanupEmptySite] = useState(true);
     const [savingOverride, setSavingOverride] = useState(false);
     const [overrideSuccess, setOverrideSuccess] = useState<string | null>(null);
@@ -380,6 +390,11 @@ export default function DeviceInspectorDrawer({
     const isUnverified = device.status === "UNVERIFIED";
     const isReachable = device.status ? device.status === "REACHABLE" : device.reachable !== false;
     const primaryIp = device.ipAddress || device.ip_address || (interfaces.find(i => i.ip_address)?.ip_address ?? "");
+    const primaryMac = device.macAddress
+        || device.mac_address
+        || (interfaces.find(i => i.ip_address === primaryIp && (i.mac_address || i.macAddress))?.mac_address)
+        || (interfaces.find(i => i.mac_address || i.macAddress)?.mac_address)
+        || "";
     const deviceError = device.failureReason || device.error;
     const deviceVersion = device.osVersion || device.version || "Cisco IOS-XE";
     const deviceSerial = device.serialNumber || device.serial || "FTX2209A01B";
@@ -561,7 +576,39 @@ export default function DeviceInspectorDrawer({
                             )}
                         </div>
                         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 mt-1">
-                            <span className="font-mono text-slate-300">{primaryIp || "No Mgmt IP"}</span>
+                            <span className="inline-flex items-center gap-1 font-mono text-slate-300">
+                                {primaryIp || "No Mgmt IP"}
+                                {primaryIp && (
+                                    <button
+                                        type="button"
+                                        onClick={() => copyToClipboard(primaryIp, "primaryIp")}
+                                        className="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-sky-300 transition cursor-pointer"
+                                        title={`Copy IP ${primaryIp}`}
+                                    >
+                                        {copiedKey === "primaryIp"
+                                            ? <Check className="w-3 h-3 text-emerald-400" />
+                                            : <Copy className="w-3 h-3" />}
+                                    </button>
+                                )}
+                            </span>
+                            {primaryMac && (
+                                <>
+                                    <span>•</span>
+                                    <span className="inline-flex items-center gap-1 font-mono text-cyan-300 bg-cyan-950/40 px-1.5 py-0.2 rounded border border-cyan-800/40 text-[11px]">
+                                        MAC: {primaryMac}
+                                        <button
+                                            type="button"
+                                            onClick={() => copyToClipboard(primaryMac, "primaryMac")}
+                                            className="p-0.5 rounded hover:bg-slate-800 text-cyan-400 hover:text-white transition cursor-pointer"
+                                            title={`Copy MAC ${primaryMac}`}
+                                        >
+                                            {copiedKey === "primaryMac"
+                                                ? <Check className="w-3 h-3 text-emerald-400" />
+                                                : <Copy className="w-3 h-3" />}
+                                        </button>
+                                    </span>
+                                </>
+                            )}
                             <span>•</span>
                             <span className="text-slate-400 font-medium">{device.role || "Unknown Role"}</span>
                             <span>•</span>
@@ -584,9 +631,18 @@ export default function DeviceInspectorDrawer({
                                 <span className="text-slate-500 font-medium">Reachable via {device.allIps.length} IPs:</span>
                                 <div className="flex flex-wrap gap-1">
                                     {device.allIps.map((ip: string) => (
-                                        <span key={ip} className="font-mono text-cyan-300 bg-cyan-950/50 px-1.5 py-0.2 rounded border border-cyan-800/40 text-[10px]">
-                                            {ip}
-                                        </span>
+                                        <button
+                                            key={ip}
+                                            type="button"
+                                            onClick={() => copyToClipboard(ip, `ip:${ip}`)}
+                                            className="inline-flex items-center gap-1 font-mono text-cyan-300 bg-cyan-950/50 hover:bg-cyan-900/60 px-1.5 py-0.2 rounded border border-cyan-800/40 text-[10px] cursor-pointer transition"
+                                            title={`Copy ${ip}`}
+                                        >
+                                            <span>{ip}</span>
+                                            {copiedKey === `ip:${ip}`
+                                                ? <Check className="w-2.5 h-2.5 text-emerald-400" />
+                                                : <Copy className="w-2.5 h-2.5 opacity-60" />}
+                                        </button>
                                     ))}
                                 </div>
                             </div>

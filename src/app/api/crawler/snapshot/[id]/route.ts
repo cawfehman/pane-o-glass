@@ -343,11 +343,15 @@ export async function GET(
             }
         }
 
-        // Fetch overrides + active wireless AP telemetry (Aruba/Cisco/Meraki) to classify & validate AP nodes
+        // Fetch overrides + active wireless AP telemetry + management IP -> MAC lookup
         let overrides: any[] = [];
         const activeApNames = new Set<string>();
+        const mgmtMacByIp = new Map<string, string>();
         try {
-            const [ovRows, recentWirelessAps] = await Promise.all([
+            const deviceMgmtIps = Array.from(new Set(
+                (devices || []).map((d: any) => d.ipAddress).filter((ip: any): ip is string => Boolean(ip && typeof ip === "string"))
+            ));
+            const [ovRows, recentWirelessAps, ipMacRows] = await Promise.all([
                 prisma.crawlerDeviceOverride.findMany().catch(() => []),
                 prisma.crawlerIpSighting.findMany({
                     where: {
@@ -357,11 +361,26 @@ export async function GET(
                     },
                     distinct: ["accessSwitch"],
                     select: { accessSwitch: true }
-                }).catch(() => [])
+                }).catch(() => []),
+                deviceMgmtIps.length > 0
+                    ? prisma.crawlerIpSighting.findMany({
+                        where: {
+                            ipAddress: { in: deviceMgmtIps },
+                            macAddress: { not: null }
+                        },
+                        orderBy: { seenAt: "desc" },
+                        select: { ipAddress: true, macAddress: true }
+                    }).catch(() => [])
+                    : Promise.resolve([])
             ]);
             overrides = ovRows;
             for (const row of recentWirelessAps) {
                 if (row.accessSwitch) activeApNames.add(row.accessSwitch.trim().toLowerCase());
+            }
+            for (const row of ipMacRows as any[]) {
+                if (row.ipAddress && row.macAddress && !mgmtMacByIp.has(row.ipAddress)) {
+                    mgmtMacByIp.set(row.ipAddress, row.macAddress);
+                }
             }
             // Also include live Aruba AP directory written every 30m by sync-wlc-clients
             const apDirPath = path.join(process.cwd(), "services", "crawler", "data", "ap-mac-directory.json");
@@ -497,8 +516,22 @@ export async function GET(
                 }
             }
 
+            // Resolve primary device MAC from interfaces (mgmt SVI / first physical) or IPAM ARP table
+            let resolvedMac: string | null = (d as any).macAddress || null;
+            if (!resolvedMac) {
+                let parsedIntfs: Record<string, any> = {};
+                try {
+                    parsedIntfs = typeof d.interfaces === "string" ? JSON.parse(d.interfaces) : (d.interfaces || {});
+                } catch {}
+                const intfVals = Object.values<any>(parsedIntfs || {});
+                const mgmtIntf = d.ipAddress ? intfVals.find(i => i?.ip_address === d.ipAddress && (i?.mac_address || i?.macAddress)) : null;
+                const anyIntf = intfVals.find(i => i?.mac_address || i?.macAddress);
+                resolvedMac = mgmtIntf?.mac_address || mgmtIntf?.macAddress || anyIntf?.mac_address || anyIntf?.macAddress || (d.ipAddress ? (mgmtMacByIp.get(d.ipAddress) || null) : null);
+            }
+
             return {
                 ...d,
+                macAddress: resolvedMac,
                 status: effectiveStatus,
                 failureReason: effectiveFailureReason,
                 isAp: looksLikeAp,
