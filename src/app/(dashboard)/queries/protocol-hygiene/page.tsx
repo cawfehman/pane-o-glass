@@ -15,7 +15,8 @@ import {
     Loader2,
     Flame,
     X,
-    Cpu
+    Cpu,
+    FileKey
 } from "lucide-react";
 import { PaginationControls } from "@/components/common/PaginationControls";
 import {
@@ -24,9 +25,10 @@ import {
     type EntityDrawerTarget
 } from "@/components/enrichment/EntityEnrichmentDrawer";
 import { PqcReadinessPanel } from "@/components/security/PqcReadinessPanel";
+import { CertificateInventoryPanel } from "@/components/security/CertificateInventoryPanel";
 import { RemediationModal, remediationBadgeMeta } from "@/components/security/RemediationModal";
 
-type Category = "pqc" | "tls" | "ldap" | "ssh" | "ntlm";
+type Category = "pqc" | "certs" | "tls" | "ldap" | "ssh" | "ntlm";
 type WindowKey = "24h" | "7d" | "30d" | "90d";
 
 function csvSafeCell(val: unknown): string {
@@ -99,7 +101,7 @@ export default function ProtocolHygienePage() {
     const activeData = data?.category === category ? data : null;
 
     const baseRows = useMemo(() => {
-        if (category === "pqc") return [];
+        if (category === "pqc" || category === "certs") return [];
         return (Array.isArray(activeData?.rows) ? activeData.rows : []).filter((r: any) => showQuiet || !r.isQuiet7d);
     }, [activeData, showQuiet, category]);
 
@@ -188,6 +190,7 @@ export default function ProtocolHygienePage() {
 
     const tabs: Array<{ id: Category; label: string; desc: string; icon: React.ReactNode }> = [
         { id: "pqc", label: "PQC & CBOM", desc: "Passive TLS/SSH inventory & ML-KEM readiness", icon: <Cpu className="w-3.5 h-3.5 text-emerald-400" /> },
+        { id: "certs", label: "Certificates & PKI", desc: "X.509 expiry, weak keys & self-signed certs", icon: <FileKey className="w-3.5 h-3.5 text-sky-400" /> },
         { id: "tls", label: "Legacy TLS (< 1.2)", desc: "SSLv3 / TLS 1.0 / TLS 1.1 services", icon: <Lock className="w-3.5 h-3.5 text-rose-400" /> },
         { id: "ldap", label: "Cleartext LDAP", desc: "Unsigned port 389 / 3268 binds", icon: <Database className="w-3.5 h-3.5 text-amber-400" /> },
         { id: "ssh", label: "Weak / Legacy SSH", desc: "SSHv1, SHA-1 KEX/MAC, CBC, ssh-rsa", icon: <Terminal className="w-3.5 h-3.5 text-orange-400" /> },
@@ -240,7 +243,7 @@ export default function ProtocolHygienePage() {
                         ))}
                     </div>
 
-                    {category !== "pqc" && (
+                    {category !== "pqc" && category !== "certs" && (
                         <>
                             <button
                                 type="button"
@@ -277,12 +280,14 @@ export default function ProtocolHygienePage() {
             </div>
 
             {/* Category Tabs */}
-            <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="grid grid-cols-2 lg:grid-cols-6 gap-2.5">
                 {tabs.map(t => {
                     const active = category === t.id;
                     const badgeVal =
                         t.id === "pqc"
                             ? (activeData?.scorecard?.tlsTotal ?? null)
+                            : t.id === "certs"
+                            ? (activeData?.certSummary?.total ?? data?.categoryCounts?.certs ?? null)
                             : (data?.categoryCounts?.[t.id] ?? null);
                     return (
                         <button
@@ -323,6 +328,14 @@ export default function ProtocolHygienePage() {
                     windowKey={windowKey}
                     onOpenDrawer={setDrawerTarget}
                     onJumpToCategory={cat => { setCategory(cat); setPage(1); }}
+                />
+            ) : category === "certs" ? (
+                <CertificateInventoryPanel
+                    data={activeData}
+                    loading={loading || !activeData}
+                    windowKey={windowKey}
+                    onOpenDrawer={setDrawerTarget}
+                    onEditCert={cert => setEditingFinding(cert)}
                 />
             ) : (
             <>
@@ -779,6 +792,7 @@ export default function ProtocolHygienePage() {
             {editingFinding && (
                 <RemediationModal
                     finding={editingFinding}
+                    entityType={category === "certs" ? "cert" : "finding"}
                     onClose={() => setEditingFinding(null)}
                     onSaved={updated => {
                         setData((prev: any) => {

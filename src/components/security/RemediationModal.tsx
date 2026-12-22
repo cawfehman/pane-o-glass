@@ -22,6 +22,7 @@ export function remediationBadgeMeta(status?: string | null): { label: string; c
 
 interface RemediationModalProps {
     finding: any;
+    entityType?: "finding" | "cert";
     onClose: () => void;
     onSaved: (updated: {
         findingKey: string;
@@ -34,7 +35,7 @@ interface RemediationModalProps {
     }) => void;
 }
 
-export function RemediationModal({ finding, onClose, onSaved }: RemediationModalProps) {
+export function RemediationModal({ finding, entityType = "finding", onClose, onSaved }: RemediationModalProps) {
     const [status, setStatus] = useState<RemediationStatus>((finding?.remediationStatus || "OPEN") as RemediationStatus);
     const [owner, setOwner] = useState<string>(finding?.owner || "");
     const [ticketRef, setTicketRef] = useState<string>(finding?.ticketRef || "");
@@ -51,6 +52,7 @@ export function RemediationModal({ finding, onClose, onSaved }: RemediationModal
                 method: "PATCH",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
+                    entityType,
                     findingKey: finding.key,
                     remediationStatus: status,
                     owner: owner.trim() || null,
@@ -69,7 +71,7 @@ export function RemediationModal({ finding, onClose, onSaved }: RemediationModal
         }
     };
 
-    const targetLabel = finding?.sni || finding?.username || finding?.destHostname || `${finding?.destIp || finding?.srcIp}:${finding?.destPort || ""}`;
+    const targetLabel = finding?.commonName || finding?.sni || finding?.username || finding?.destHostname || `${finding?.destIp || finding?.srcIp}:${finding?.destPort || ""}`;
 
     return (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>

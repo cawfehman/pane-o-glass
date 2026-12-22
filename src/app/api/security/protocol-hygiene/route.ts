@@ -84,12 +84,117 @@ export async function GET(request: NextRequest) {
         const forceLive = searchParams.get("live") === "1";
         const isExport = searchParams.get("export") === "1";
 
-        if (!["pqc", "tls", "ldap", "ssh", "ntlm"].includes(category)) {
-            return NextResponse.json({ error: "Invalid category (expected pqc, tls, ldap, ssh, or ntlm)" }, { status: 400 });
+        if (!["pqc", "certs", "tls", "ldap", "ssh", "ntlm"].includes(category)) {
+            return NextResponse.json({ error: "Invalid category (expected pqc, certs, tls, ldap, ssh, or ntlm)" }, { status: 400 });
         }
 
         const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
         const quietCutoffMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
+
+        // 0b. X.509 Certificate Lifecycle & PKI States Tab (served from PostgreSQL)
+        if (category === "certs") {
+            const [certs, categoryCountsRaw, syncJob] = await Promise.all([
+                prisma.certificateInventory.findMany({
+                    where: { lastSeen: { gte: since } },
+                    orderBy: [{ notAfter: "asc" }, { lastSeen: "desc" }],
+                    take: 2500
+                }).catch(() => []),
+                prisma.protocolHygieneFinding.groupBy({
+                    by: ["category"],
+                    where: { lastSeen: { gte: since } },
+                    _count: { _all: true }
+                }).catch(() => []),
+                prisma.backgroundJob.findUnique({ where: { name: "Protocol Hygiene Sync" } }).catch(() => null)
+            ]);
+
+            const categoryCounts: Record<string, number> = { tls: 0, ldap: 0, ssh: 0, ntlm: 0, certs: certs.length };
+            for (const c of categoryCountsRaw) categoryCounts[c.category] = c._count._all;
+
+            const nowMs = Date.now();
+            const summary = {
+                total: certs.length,
+                expired: 0,
+                expiring7d: 0,
+                expiring30d: 0,
+                expiring90d: 0,
+                valid: 0,
+                selfSigned: 0,
+                weakCrypto: 0,
+                longLived: 0
+            };
+
+            const rows = certs.map(c => {
+                const daysRemaining = c.notAfter
+                    ? Math.floor((c.notAfter.getTime() - nowMs) / (24 * 60 * 60 * 1000))
+                    : null;
+                let certState = "UNKNOWN";
+                if (daysRemaining !== null) {
+                    if (daysRemaining < 0) { certState = "EXPIRED"; summary.expired++; }
+                    else if (daysRemaining <= 7) { certState = "EXPIRING_7D"; summary.expiring7d++; }
+                    else if (daysRemaining <= 30) { certState = "EXPIRING_30D"; summary.expiring30d++; }
+                    else if (daysRemaining <= 90) { certState = "EXPIRING_90D"; summary.expiring90d++; }
+                    else { certState = "VALID"; summary.valid++; }
+                }
+                if (c.isSelfSigned) summary.selfSigned++;
+                if (c.isWeakKey || c.isWeakSig) summary.weakCrypto++;
+                if (c.validityDays && c.validityDays > 398) summary.longLived++;
+
+                return {
+                    key: c.certKey,
+                    serial: c.serial,
+                    commonName: cleanField(c.commonName),
+                    subject: cleanField(c.subject),
+                    issuer: cleanField(c.issuer),
+                    sanDns: cleanField(c.sanDns),
+                    destIp: c.destIp,
+                    destHostname: cleanField(c.destHostname),
+                    destPort: c.destPort,
+                    notBefore: c.notBefore?.toISOString() || null,
+                    notAfter: c.notAfter?.toISOString() || null,
+                    daysRemaining,
+                    validityDays: c.validityDays,
+                    certState,
+                    isSelfSigned: c.isSelfSigned,
+                    keyType: c.keyType,
+                    keyLength: c.keyLength,
+                    curve: c.curve,
+                    sigAlg: c.sigAlg,
+                    isWeakKey: c.isWeakKey,
+                    isWeakSig: c.isWeakSig,
+                    site: c.site,
+                    idf: c.idf,
+                    macAddress: c.macAddress,
+                    eventCount: c.eventCount,
+                    remediationStatus: c.remediationStatus || "OPEN",
+                    owner: c.owner || null,
+                    ticketRef: c.ticketRef || null,
+                    remediationNotes: c.remediationNotes || null,
+                    statusUpdatedBy: c.statusUpdatedBy || null,
+                    statusUpdatedAt: c.statusUpdatedAt?.toISOString() || null,
+                    firstSeen: c.firstSeen.toISOString(),
+                    lastSeen: c.lastSeen.toISOString()
+                };
+            });
+
+            if (isExport) {
+                logAudit(
+                    "PROTOCOL_HYGIENE_EXPORT",
+                    `Exported X.509 Certificate Inventory (${windowKey}): ${rows.length} certificates`,
+                    userId
+                ).catch(() => {});
+            }
+
+            return NextResponse.json({
+                source: "database",
+                configured: true,
+                category: "certs",
+                window: windowKey,
+                syncJob: syncJob ? { lastRun: syncJob.lastRun, status: syncJob.status, message: syncJob.message } : null,
+                categoryCounts,
+                certSummary: summary,
+                rows
+            });
+        }
 
         // 0. PQC Readiness & Passive CBOM Tab (served straight from PostgreSQL)
         if (category === "pqc") {
@@ -502,6 +607,7 @@ export async function PATCH(request: NextRequest) {
         }
 
         const body = await request.json();
+        const entityType = String(body?.entityType || "finding").toLowerCase();
         const findingKey = String(body?.findingKey || "").trim();
         const remediationStatus = String(body?.remediationStatus || "OPEN").trim().toUpperCase();
         const owner = body?.owner ? String(body.owner).trim().slice(0, 100) : null;
@@ -513,6 +619,37 @@ export async function PATCH(request: NextRequest) {
         }
         if (!VALID_REMEDIATION_STATUSES.has(remediationStatus)) {
             return NextResponse.json({ error: "Invalid remediationStatus" }, { status: 400 });
+        }
+
+        if (entityType === "cert") {
+            const updatedCert = await prisma.certificateInventory.update({
+                where: { certKey: findingKey },
+                data: {
+                    remediationStatus,
+                    owner,
+                    ticketRef,
+                    remediationNotes,
+                    statusUpdatedBy: username,
+                    statusUpdatedAt: new Date()
+                }
+            });
+
+            await logAudit(
+                "PROTOCOL_HYGIENE_CERT_REMEDIATION",
+                `Updated certificate remediation for ${findingKey} -> ${remediationStatus}${owner ? ` (owner: ${owner})` : ""}${ticketRef ? ` [ticket: ${ticketRef}]` : ""}`,
+                userId
+            ).catch(() => {});
+
+            return NextResponse.json({
+                ok: true,
+                findingKey: updatedCert.certKey,
+                remediationStatus: updatedCert.remediationStatus,
+                owner: updatedCert.owner,
+                ticketRef: updatedCert.ticketRef,
+                remediationNotes: updatedCert.remediationNotes,
+                statusUpdatedBy: updatedCert.statusUpdatedBy,
+                statusUpdatedAt: updatedCert.statusUpdatedAt?.toISOString() || null
+            });
         }
 
         const updated = await prisma.protocolHygieneFinding.update({

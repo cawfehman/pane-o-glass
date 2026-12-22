@@ -1023,3 +1023,46 @@ model PqcReadinessSnapshot {
 
   @@index([timestamp])
 }
+
+model CertificateInventory {
+  id                String    @id @default(cuid())
+  certKey           String    @unique // destIp:destPort|serial (or cn fallback)
+  serial            String?
+  commonName        String?
+  subject           String?
+  issuer            String?
+  sanDns            String?
+  destIp            String
+  destHostname      String?
+  destPort          Int       @default(443)
+  localDest         Boolean   @default(true)
+  notBefore         DateTime?
+  notAfter          DateTime?
+  validityDays      Int?
+  isSelfSigned      Boolean   @default(false)
+  isCa              Boolean   @default(false)
+  keyType           String?   // RSA | EC | ML-DSA
+  keyLength         Int?
+  curve             String?
+  sigAlg            String?
+  isWeakKey         Boolean   @default(false)
+  isWeakSig         Boolean   @default(false)
+  site              String?
+  idf               String?
+  macAddress        String?
+  eventCount        Int       @default(1)
+  remediationStatus String    @default("OPEN") // OPEN | IN_PROGRESS | ACCEPTED_RISK | VERIFIED_REMEDIATED
+  owner             String?
+  ticketRef         String?
+  remediationNotes  String?
+  statusUpdatedBy   String?
+  statusUpdatedAt   DateTime?
+  firstSeen         DateTime  @default(now())
+  lastSeen          DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([notAfter])
+  @@index([destIp])
+  @@index([lastSeen])
+  @@index([site])
+}

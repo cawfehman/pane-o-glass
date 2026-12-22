@@ -22,7 +22,8 @@ const VECTRA_STREAMS = {
     tls: process.env.VECTRA_STREAM_SSL_ID || "69309b7de0602e6351715152",
     ldap: process.env.VECTRA_STREAM_LDAP_ID || "692f7522e0602e635170c1da",
     ssh: process.env.VECTRA_STREAM_SSH_ID || "692f7592e0602e635170c21e",
-    ntlm: process.env.VECTRA_STREAM_NTLM_ID || "69309b2be0602e635171511c"
+    ntlm: process.env.VECTRA_STREAM_NTLM_ID || "69309b2be0602e635171511c",
+    x509: process.env.VECTRA_STREAM_X509_ID || "6b29eeca692d9711f34d2d8a"
 };
 
 function getPrimaryGraylogConfig() {
@@ -168,13 +169,14 @@ async function run() {
     try {
         console.log(`[${now.toISOString()}] [HYGIENE-SYNC] Starting Protocol Hygiene rollup (lookback=${lookbackHours}h)...`);
 
-        const [tlsMsgs, ldapMsgs, sshMsgs, ntlmMsgs, cbomTlsMsgs, cbomSshMsgs] = await Promise.all([
+        const [tlsMsgs, ldapMsgs, sshMsgs, ntlmMsgs, cbomTlsMsgs, cbomSshMsgs, x509Msgs] = await Promise.all([
             queryGraylog(VECTRA_STREAMS.tls, "ssl_version_num:<771 AND ssl_version_num:>0", rangeSeconds, 2000).catch(() => []),
             queryGraylog(VECTRA_STREAMS.ldap, "ldap_encrypted_sasl_payload_count:0 AND (dest_port:389 OR dest_port:3268)", rangeSeconds, 2000).catch(() => []),
             queryGraylog(VECTRA_STREAMS.ssh, "ssh_version:1 OR ssh_kex_alg:*sha1* OR ssh_kex_alg:*group1* OR ssh_mac_alg:*sha1* OR ssh_mac_alg:*md5* OR ssh_cipher_alg:*cbc* OR ssh_cipher_alg:*arcfour* OR ssh_cipher_alg:*3des* OR ssh_host_key_alg:ssh-rsa", rangeSeconds, 2000).catch(() => []),
             queryGraylog(VECTRA_STREAMS.ntlm, "(_exists_:ntlm_username AND NOT ntlm_username:null) OR ntlm_success:true OR (ntlm_success:false AND ntlm_status:>0)", rangeSeconds, 2000).catch(() => []),
             queryGraylog(VECTRA_STREAMS.tls, "local_dest:true AND ssl_version_num:>0", rangeSeconds, 3000).catch(() => []),
-            queryGraylog(VECTRA_STREAMS.ssh, "local_dest:true", rangeSeconds, 1500).catch(() => [])
+            queryGraylog(VECTRA_STREAMS.ssh, "local_dest:true", rangeSeconds, 1500).catch(() => []),
+            queryGraylog(VECTRA_STREAMS.x509, "local_dest:true AND x509_basic_constraints_ca:false", rangeSeconds, 3000).catch(() => [])
         ]);
 
         const findings = new Map<string, UpsertFinding>();
@@ -527,11 +529,85 @@ async function run() {
             }
         }
 
-        // Batch-enrich IPs from IPAM (findings + CBOM assets)
+        // 6. X.509 Certificate Lifecycle Inventory (Internal Leaf Server Certificates)
+        const certMap = new Map<string, any>();
+        for (const m of x509Msgs) {
+            const destIp = cleanStr(m.dest_ip);
+            const destPort = Number(m.dest_port || 443);
+            if (!destIp) continue;
+
+            const serial = cleanStr(m.x509_certificate_serial);
+            const cn = cleanStr(m.x509_certificate_cn);
+            const subject = cleanStr(m.x509_certificate_subject)?.slice(0, 260) || null;
+            const issuer = cleanStr(m.x509_certificate_issuer)?.slice(0, 260) || null;
+            const sanDns = cleanStr(m.x509_san_dns)?.slice(0, 260) || null;
+            const keyType = cleanStr(m.x509_certificate_key_type) || cleanStr(m.x509_certificate_key_alg);
+            const keyLength = m.x509_certificate_key_length ? Number(m.x509_certificate_key_length) || null : null;
+            const curve = cleanStr(m.x509_certificate_curve);
+            const sigAlg = cleanStr(m.x509_certificate_sig_alg);
+
+            const nbNum = Number(m.x509_certificate_not_valid_before);
+            const naNum = Number(m.x509_certificate_not_valid_after);
+            const notBefore = Number.isFinite(nbNum) && nbNum > 0 ? new Date(nbNum > 1e11 ? nbNum : nbNum * 1000) : null;
+            const notAfter = Number.isFinite(naNum) && naNum > 0 ? new Date(naNum > 1e11 ? naNum : naNum * 1000) : null;
+            const validityDays = notBefore && notAfter ? Math.round((notAfter.getTime() - notBefore.getTime()) / (24 * 60 * 60 * 1000)) : null;
+
+            const isSelfSigned =
+                m.x509_certificate_self_issued === true ||
+                String(m.x509_certificate_self_issued).toLowerCase() === "true" ||
+                Boolean(subject && issuer && subject === issuer);
+            const isCa =
+                m.x509_basic_constraints_ca === true ||
+                String(m.x509_basic_constraints_ca).toLowerCase() === "true";
+
+            const isWeakKey = Boolean(
+                keyLength &&
+                ((keyType && /rsa/i.test(keyType) && keyLength < 2048) ||
+                    (keyType && /ec/i.test(keyType) && keyLength < 256))
+            );
+            const isWeakSig = Boolean(sigAlg && /sha1|md5|md2/i.test(sigAlg));
+            const certKey = `${destIp}:${destPort}|${serial || cn || "unknown"}`;
+            const ts = m.timestamp ? new Date(m.timestamp) : now;
+
+            const cur = certMap.get(certKey);
+            if (!cur) {
+                certMap.set(certKey, {
+                    certKey,
+                    serial,
+                    commonName: cn,
+                    subject,
+                    issuer,
+                    sanDns,
+                    destIp,
+                    destHostname: cleanStr(m.dest_hostname),
+                    destPort,
+                    localDest: m.local_dest === true || String(m.local_dest).toLowerCase() === "true",
+                    notBefore,
+                    notAfter,
+                    validityDays,
+                    isSelfSigned,
+                    isCa,
+                    keyType,
+                    keyLength,
+                    curve,
+                    sigAlg,
+                    isWeakKey,
+                    isWeakSig,
+                    eventCount: 1,
+                    lastSeen: ts
+                });
+            } else {
+                cur.eventCount += 1;
+                if (ts > cur.lastSeen) cur.lastSeen = ts;
+            }
+        }
+
+        // Batch-enrich IPs from IPAM (findings + CBOM assets + X.509 certificates)
         const ips = Array.from(
             new Set([
                 ...Array.from(findings.values()).map(f => f.enrichIp).filter((ip): ip is string => Boolean(ip)),
-                ...Array.from(cryptoAssets.values()).map(a => a.destIp)
+                ...Array.from(cryptoAssets.values()).map(a => a.destIp),
+                ...Array.from(certMap.values()).map(c => c.destIp)
             ])
         );
         const ipamMap = new Map<string, { site: string | null; idf: string | null; macAddress: string | null }>();
@@ -683,12 +759,68 @@ async function run() {
             cbomUpserted++;
         }
 
-        // Prune findings & CBOM assets older than 90 days; snapshots older than 365 days
+        // Upsert X.509 Certificate Inventory
+        let certsUpserted = 0;
+        for (const c of certMap.values()) {
+            const info = ipamMap.get(c.destIp) || null;
+            await prisma.certificateInventory.upsert({
+                where: { certKey: c.certKey },
+                create: {
+                    certKey: c.certKey,
+                    serial: c.serial,
+                    commonName: c.commonName,
+                    subject: c.subject,
+                    issuer: c.issuer,
+                    sanDns: c.sanDns,
+                    destIp: c.destIp,
+                    destHostname: c.destHostname,
+                    destPort: c.destPort,
+                    localDest: c.localDest,
+                    notBefore: c.notBefore,
+                    notAfter: c.notAfter,
+                    validityDays: c.validityDays,
+                    isSelfSigned: c.isSelfSigned,
+                    isCa: c.isCa,
+                    keyType: c.keyType,
+                    keyLength: c.keyLength,
+                    curve: c.curve,
+                    sigAlg: c.sigAlg,
+                    isWeakKey: c.isWeakKey,
+                    isWeakSig: c.isWeakSig,
+                    site: info?.site || null,
+                    idf: info?.idf || null,
+                    macAddress: info?.macAddress || null,
+                    eventCount: c.eventCount,
+                    firstSeen: c.lastSeen,
+                    lastSeen: c.lastSeen
+                },
+                update: {
+                    destHostname: c.destHostname || undefined,
+                    commonName: c.commonName || undefined,
+                    sanDns: c.sanDns || undefined,
+                    notBefore: c.notBefore || undefined,
+                    notAfter: c.notAfter || undefined,
+                    validityDays: c.validityDays ?? undefined,
+                    isSelfSigned: c.isSelfSigned,
+                    isWeakKey: c.isWeakKey,
+                    isWeakSig: c.isWeakSig,
+                    site: info?.site || undefined,
+                    idf: info?.idf || undefined,
+                    macAddress: info?.macAddress || undefined,
+                    eventCount: { increment: c.eventCount },
+                    lastSeen: c.lastSeen
+                }
+            });
+            certsUpserted++;
+        }
+
+        // Prune findings, CBOM assets & certs older than 90 days; snapshots older than 365 days
         const ninetyDaysAgo = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
         const oneYearAgo = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000);
         await Promise.all([
             prisma.protocolHygieneFinding.deleteMany({ where: { lastSeen: { lt: ninetyDaysAgo } } }).catch(() => {}),
             prisma.cryptoAssetInventory.deleteMany({ where: { lastSeen: { lt: ninetyDaysAgo } } }).catch(() => {}),
+            prisma.certificateInventory.deleteMany({ where: { lastSeen: { lt: ninetyDaysAgo } } }).catch(() => {}),
             prisma.pqcReadinessSnapshot.deleteMany({ where: { timestamp: { lt: oneYearAgo } } }).catch(() => {})
         ]);
 
@@ -730,7 +862,7 @@ async function run() {
         }).catch(e => console.warn("[HYGIENE-SYNC] Failed to record PQC snapshot:", e.message));
 
         const elapsed = ((Date.now() - startMs) / 1000).toFixed(1);
-        const msg = `Rolled up ${upserted} findings (${regressions} regressed, ${autoVerified.count} auto-verified) + ${cbomUpserted} CBOM assets (PQC client flows: ${pqcCapableClientFlows}/${sampledTlsFlows}) in ${elapsed}s.`;
+        const msg = `Rolled up ${upserted} findings (${regressions} regressed, ${autoVerified.count} auto-verified) + ${cbomUpserted} CBOM assets + ${certsUpserted} X.509 certs (PQC client flows: ${pqcCapableClientFlows}/${sampledTlsFlows}) in ${elapsed}s.`;
         console.log(`[${new Date().toISOString()}] [HYGIENE-SYNC] ${msg}`);
 
         await prisma.backgroundJob.upsert({
