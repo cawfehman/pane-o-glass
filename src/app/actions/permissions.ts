@@ -309,6 +309,9 @@ export async function getPermissionsForRole(role: string) {
         if ((roleUpper === 'ADMIN' || roleUpper === 'ANALYST' || roleUpper === 'NETWORK') && !configured.has('palo-alto')) {
             allowedTools.add('palo-alto');
         }
+        if ((roleUpper === 'ADMIN' || roleUpper === 'ANALYST' || roleUpper === 'NETWORK') && !configured.has('cisco-ftd')) {
+            allowedTools.add('cisco-ftd');
+        }
 
         return Array.from(allowedTools);
     } catch (error) {
@@ -434,6 +437,7 @@ export async function hasPermission(role: string, toolId: string, userId?: strin
         if (toolId === 'protocol-hygiene' && (roleUpper === 'ADMIN' || roleUpper === 'ANALYST')) return true;
         if (toolId === 'voice' && (roleUpper === 'ADMIN' || roleUpper === 'NETWORK')) return true;
         if (toolId === 'palo-alto' && (roleUpper === 'ADMIN' || roleUpper === 'ANALYST' || roleUpper === 'NETWORK')) return true;
+        if (toolId === 'cisco-ftd' && (roleUpper === 'ADMIN' || roleUpper === 'ANALYST' || roleUpper === 'NETWORK')) return true;
 
         return false;
     } catch (error) {

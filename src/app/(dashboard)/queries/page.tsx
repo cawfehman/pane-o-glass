@@ -24,6 +24,14 @@ export default async function QueriesPage() {
             icon: <Shield size={24} />
         },
         {
+            id: 'cisco-ftd',
+            category: 'Perimeter & Access',
+            title: "Cisco FTD Monitor",
+            href: "/queries/cisco-ftd",
+            description: "FMC-backed live FTD fleet & HA health, operational interface inspector, Packet Tracer, health alerts, and FMC audit logs.",
+            icon: <Shield size={24} className="text-sky-400" />
+        },
+        {
             id: 'palo-alto',
             category: 'Perimeter & Access',
             title: "Cape Palo Alto Firewall",

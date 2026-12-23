@@ -1,5 +1,6 @@
 export const TOOLS = [
     { id: 'firewall', name: 'Cisco Firewall' },
+    { id: 'cisco-ftd', name: 'Cisco FTD Monitor' },
     { id: 'palo-alto', name: 'Cape Palo Alto Firewall' },
     { id: 'ise', name: 'Cisco ISE Center' },
     { id: 'ise-tacacs', name: 'Cisco ISE TACACS' },
@@ -29,6 +30,7 @@ export const ROLES = ["ADMIN", "ANALYST", "IAM", "NETWORK", "DESKTOP", "SYSTEMS"
 
 export const SYSTEM_DEFAULT_PERMISSIONS_MAP: Record<string, Record<string, boolean>> = {
     'firewall': { ADMIN: true, ANALYST: true, IAM: false, NETWORK: true, DESKTOP: true, SYSTEMS: false, USER: false },
+    'cisco-ftd': { ADMIN: true, ANALYST: true, IAM: false, NETWORK: true, DESKTOP: false, SYSTEMS: false, USER: false },
     'palo-alto': { ADMIN: true, ANALYST: true, IAM: false, NETWORK: true, DESKTOP: false, SYSTEMS: false, USER: false },
     'ise': { ADMIN: true, ANALYST: true, IAM: false, NETWORK: true, DESKTOP: false, SYSTEMS: false, USER: false },
     'ise-tacacs': { ADMIN: true, ANALYST: true, IAM: false, NETWORK: true, DESKTOP: false, SYSTEMS: false, USER: false },
