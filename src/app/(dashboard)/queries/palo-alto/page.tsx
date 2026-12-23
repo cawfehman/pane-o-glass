@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import {
     Flame, RefreshCw, Download, Search, ShieldAlert, Server, Activity,
-    ArrowUpRight, ArrowDownLeft, Network, Filter, X, AlertTriangle, CheckCircle2, Ban
+    ArrowUpRight, ArrowDownLeft, Network, Filter, X, AlertTriangle, CheckCircle2, Ban, Lock, Play
 } from "lucide-react";
 import { PaginationControls } from "@/components/common/PaginationControls";
 import {
@@ -11,8 +11,13 @@ import {
     EntityHoverTrigger,
     type EntityDrawerTarget
 } from "@/components/enrichment/EntityEnrichmentDrawer";
+import {
+    PaloLiveHealthBanner,
+    PaloIpsecTunnelsTab,
+    PaloPolicyTesterTab
+} from "@/components/palo-alto/PaloLivePanels";
 
-type TabKey = "traffic" | "threats" | "system";
+type TabKey = "traffic" | "ipsec" | "policy" | "threats" | "system";
 type WindowKey = "15m" | "1h" | "24h";
 
 interface InterfaceMetric {
@@ -170,12 +175,37 @@ export default function CapePaloAltoPage() {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [data, setData] = useState<any>(null);
+    const [liveOverview, setLiveOverview] = useState<any>(null);
+    const [liveLoading, setLiveLoading] = useState(false);
 
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(50);
     const [drawerTarget, setDrawerTarget] = useState<EntityDrawerTarget | null>(null);
 
-    const fetchData = useCallback(async (opts?: { isExport?: boolean }) => {
+    const fetchLiveOverview = useCallback(async (force = false) => {
+        setLiveLoading(true);
+        try {
+            const res = await fetch(`/api/palo-alto?tab=live${force ? "&refresh=1" : ""}`, { cache: "no-store" });
+            if (res.ok) {
+                const json = await res.json();
+                if (json?.configured) setLiveOverview(json);
+            }
+        } catch {
+            // Non-fatal: Graylog tabs still work without XML API
+        } finally {
+            setLiveLoading(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        fetchLiveOverview(false);
+    }, [fetchLiveOverview]);
+
+    const fetchData = useCallback(async (opts?: { isExport?: boolean; force?: boolean }) => {
+        if (tab === "policy") {
+            setLoading(false);
+            return null;
+        }
         setLoading(true);
         setError(null);
         try {
@@ -183,11 +213,12 @@ export default function CapePaloAltoPage() {
                 tab,
                 window: windowKey
             });
-            if (activeSearch) params.set("q", activeSearch);
-            if (selectedIntf) params.set("interface", selectedIntf);
-            if (selectedZone) params.set("zone", selectedZone);
+            if (activeSearch && tab !== "ipsec") params.set("q", activeSearch);
+            if (selectedIntf && tab !== "ipsec") params.set("interface", selectedIntf);
+            if (selectedZone && tab !== "ipsec") params.set("zone", selectedZone);
             if (selectedAction && tab === "traffic") params.set("action", selectedAction);
             if (opts?.isExport) params.set("export", "1");
+            if (opts?.force) params.set("refresh", "1");
 
             const res = await fetch(`/api/palo-alto?${params.toString()}`, { cache: "no-store" });
             const json = await res.json();
@@ -289,6 +320,14 @@ export default function CapePaloAltoPage() {
         fetch(`/api/palo-alto?tab=${tab}&window=${windowKey}&export=1${activeSearch ? `&q=${encodeURIComponent(activeSearch)}` : ""}`).catch(() => {});
     };
 
+    const hwIntfMap = useMemo(() => {
+        const mp = new Map<string, any>();
+        for (const i of (liveOverview?.interfaces || [])) {
+            if (i?.name) mp.set(i.name, i);
+        }
+        return mp;
+    }, [liveOverview]);
+
     const interfaces: InterfaceMetric[] = activeData?.interfaces || [];
     const topTalkers: TopTalker[] = activeData?.topTalkers || [];
     const topRules: TopRule[] = activeData?.topRules || [];
@@ -343,7 +382,7 @@ export default function CapePaloAltoPage() {
                     </button>
 
                     <button
-                        onClick={() => fetchData()}
+                        onClick={() => { fetchData({ force: true }); fetchLiveOverview(true); }}
                         disabled={loading}
                         className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-orange-600 hover:bg-orange-500 text-white flex items-center gap-1.5 disabled:opacity-50 transition"
                     >
@@ -353,13 +392,20 @@ export default function CapePaloAltoPage() {
                 </div>
             </div>
 
+            {/* Live PA-3020 XML API HA & Dataplane Health Strip */}
+            <PaloLiveHealthBanner
+                live={liveOverview}
+                loading={liveLoading}
+                onRefresh={() => fetchLiveOverview(true)}
+            />
+
             {/* Tabs & Search Bar */}
             <div className="glass-panel p-4 rounded-xl border border-slate-800/80 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-2">
                         <button
                             onClick={() => handleTabChange("traffic")}
-                            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 border transition ${
+                            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 border transition cursor-pointer ${
                                 tab === "traffic"
                                     ? "bg-orange-500/15 text-orange-300 border-orange-500/40"
                                     : "bg-slate-900/60 text-slate-400 border-slate-800 hover:text-slate-200"
@@ -369,8 +415,30 @@ export default function CapePaloAltoPage() {
                             Traffic &amp; Interfaces
                         </button>
                         <button
+                            onClick={() => handleTabChange("ipsec")}
+                            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 border transition cursor-pointer ${
+                                tab === "ipsec"
+                                    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                                    : "bg-slate-900/60 text-slate-400 border-slate-800 hover:text-slate-200"
+                            }`}
+                        >
+                            <Lock size={15} />
+                            IPsec S2S Tunnels
+                        </button>
+                        <button
+                            onClick={() => handleTabChange("policy")}
+                            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 border transition cursor-pointer ${
+                                tab === "policy"
+                                    ? "bg-sky-500/15 text-sky-300 border-sky-500/40"
+                                    : "bg-slate-900/60 text-slate-400 border-slate-800 hover:text-slate-200"
+                            }`}
+                        >
+                            <Play size={15} />
+                            Policy Match Tester
+                        </button>
+                        <button
                             onClick={() => handleTabChange("threats")}
-                            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 border transition ${
+                            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 border transition cursor-pointer ${
                                 tab === "threats"
                                     ? "bg-rose-500/15 text-rose-300 border-rose-500/40"
                                     : "bg-slate-900/60 text-slate-400 border-slate-800 hover:text-slate-200"
@@ -381,7 +449,7 @@ export default function CapePaloAltoPage() {
                         </button>
                         <button
                             onClick={() => handleTabChange("system")}
-                            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 border transition ${
+                            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 border transition cursor-pointer ${
                                 tab === "system"
                                     ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
                                     : "bg-slate-900/60 text-slate-400 border-slate-800 hover:text-slate-200"
@@ -405,7 +473,8 @@ export default function CapePaloAltoPage() {
                     )}
                 </div>
 
-                {/* Search & Dropdown Filters */}
+                {/* Search & Dropdown Filters (Graylog tabs only) */}
+                {tab !== "ipsec" && tab !== "policy" && (
                 <form onSubmit={handleSearchSubmit} className="flex flex-wrap items-center gap-2.5">
                     <div className="relative flex-1 min-w-[240px]">
                         <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -467,6 +536,7 @@ export default function CapePaloAltoPage() {
                         </button>
                     )}
                 </form>
+                )}
 
                 {selectedIntf && (
                     <div className="flex items-center gap-2 text-xs">
@@ -559,7 +629,22 @@ export default function CapePaloAltoPage() {
                                         >
                                             <div className="flex items-start justify-between gap-2">
                                                 <div>
-                                                    <div className="font-mono text-sm font-bold text-slate-100">{intf.name}</div>
+                                                    <div className="flex items-center gap-2">
+                                                        <span className="font-mono text-sm font-bold text-slate-100">{intf.name}</span>
+                                                        {hwIntfMap.get(intf.name) && (
+                                                            <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border ${
+                                                                hwIntfMap.get(intf.name).state === "up"
+                                                                    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                                                                    : "bg-rose-500/15 text-rose-300 border-rose-500/35"
+                                                            }`}>
+                                                                {hwIntfMap.get(intf.name).state}
+                                                                {hwIntfMap.get(intf.name).speed && hwIntfMap.get(intf.name).speed !== "logical" ? ` ${hwIntfMap.get(intf.name).speed}M` : ""}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    {hwIntfMap.get(intf.name)?.ip && (
+                                                        <div className="text-[10px] font-mono text-slate-400 mt-0.5">{hwIntfMap.get(intf.name).ip}</div>
+                                                    )}
                                                     <div className="flex flex-wrap gap-1 mt-1">
                                                         {intf.zones.map(z => (
                                                             <span key={z} className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-slate-800 text-slate-300 border border-slate-700/80">
@@ -788,6 +873,22 @@ export default function CapePaloAltoPage() {
                         </div>
                     </div>
                 </>
+            )}
+
+            {/* ================= IPSEC S2S TUNNELS TAB ================= */}
+            {tab === "ipsec" && (
+                <PaloIpsecTunnelsTab
+                    data={activeData}
+                    loading={isTabLoading}
+                    onOpenDrawer={setDrawerTarget}
+                />
+            )}
+
+            {/* ================= POLICY MATCH TESTER TAB ================= */}
+            {tab === "policy" && (
+                <PaloPolicyTesterTab
+                    zones={Array.from(new Set([...zones, ...(liveOverview?.interfaces || []).map((i: any) => i.zone).filter(Boolean)])).sort()}
+                />
             )}
 
             {/* ================= THREATS & IPS TAB ================= */}

@@ -5,6 +5,7 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { hasPermission } from "@/app/actions/permissions";
 import { logAudit } from "@/lib/audit";
+import { getPaloLiveOverview, getPaloIpsecTunnels, testPaloSecurityPolicy } from "@/lib/palo-alto-xml";
 
 export const dynamic = "force-dynamic";
 
@@ -90,6 +91,30 @@ export async function GET(request: NextRequest) {
         const zoneFilter = (searchParams.get("zone") || "").trim();
         const actionFilter = (searchParams.get("action") || "").trim().toLowerCase();
         const isExport = searchParams.get("export") === "1";
+        const forceRefresh = searchParams.get("refresh") === "1";
+
+        if (tab === "live") {
+            const overview = await getPaloLiveOverview(forceRefresh);
+            if (!overview) {
+                return NextResponse.json({ configured: false, tab: "live", warning: "PALO_PRIMARY_URL / PALO_API_KEY not configured." });
+            }
+            return NextResponse.json({ ...overview, tab: "live" });
+        }
+
+        if (tab === "ipsec") {
+            const ipsec = await getPaloIpsecTunnels(forceRefresh);
+            if (!ipsec) {
+                return NextResponse.json({ configured: false, tab: "ipsec", tunnels: [], gateways: [], warning: "PALO_PRIMARY_URL / PALO_API_KEY not configured." });
+            }
+            if (isExport) {
+                logAudit(
+                    "PALO_ALTO_EXPORT",
+                    `Exported Cape Palo Alto IPsec S2S Tunnels: ${ipsec.tunnels.length} active SAs`,
+                    userId
+                ).catch(() => {});
+            }
+            return NextResponse.json({ ...ipsec, tab: "ipsec" });
+        }
 
         if (tab === "threats") {
             const parts = ["palo_log_type:THREAT"];
@@ -430,5 +455,49 @@ export async function GET(request: NextRequest) {
     } catch (err: any) {
         console.error("[PALO-ALTO] Error:", err);
         return NextResponse.json({ error: err.message || "Failed to query Cape Palo Alto logs" }, { status: 500 });
+    }
+}
+
+export async function POST(request: NextRequest) {
+    try {
+        const session = await auth();
+        const role = (session?.user as any)?.role || "USER";
+        const userId = session?.user?.id;
+        if (!session?.user) {
+            return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        }
+        if (!(await hasPermission(role, "palo-alto", userId))) {
+            return NextResponse.json({ error: "Forbidden: Cape Palo Alto permission required" }, { status: 403 });
+        }
+
+        const body = await request.json();
+        const sourceIp = String(body?.sourceIp || "").trim();
+        const destinationIp = String(body?.destinationIp || "").trim();
+        const destinationPort = Number(body?.destinationPort || 443);
+        const protocol = Number(body?.protocol ?? 6);
+        const fromZone = body?.fromZone ? String(body.fromZone).trim() : undefined;
+        const toZone = body?.toZone ? String(body.toZone).trim() : undefined;
+        const application = body?.application ? String(body.application).trim() : undefined;
+
+        const result = await testPaloSecurityPolicy({
+            sourceIp,
+            destinationIp,
+            destinationPort,
+            protocol,
+            fromZone,
+            toZone,
+            application
+        });
+
+        await logAudit(
+            "PALO_ALTO_POLICY_TEST",
+            `Tested PA-3020 policy match ${sourceIp} -> ${destinationIp}:${destinationPort} (proto ${protocol}): ${result.matched ? result.rules.map(r => `${r.name} [${r.action}]`).join(", ") : "NO MATCH"}`,
+            userId
+        ).catch(() => {});
+
+        return NextResponse.json({ ok: true, ...result });
+    } catch (err: any) {
+        console.error("[PALO-ALTO POLICY TEST] Error:", err);
+        return NextResponse.json({ error: err.message || "Policy match test failed" }, { status: 400 });
     }
 }
