@@ -6,7 +6,8 @@ import {
     getFmcFleetOverview,
     runFtdOperationalCommand,
     runFtdPacketTracer,
-    queryFmcGraylogStream
+    queryFmcGraylogStream,
+    queryFtdIpsEvents
 } from "@/lib/fmc-monitor";
 
 export const dynamic = "force-dynamic";
@@ -32,6 +33,17 @@ export async function GET(request: NextRequest) {
         const { searchParams } = new URL(request.url);
         const tab = (searchParams.get("tab") || "fleet").toLowerCase();
         const forceRefresh = searchParams.get("refresh") === "1";
+
+        if (tab === "ips") {
+            const windowKey = WINDOW_SECONDS[searchParams.get("window") || "24h"] ? (searchParams.get("window") || "24h") : "24h";
+            const q = (searchParams.get("q") || "").trim();
+            const isExport = searchParams.get("export") === "1";
+            const res = await queryFtdIpsEvents(WINDOW_SECONDS[windowKey], q, 300);
+            if (isExport) {
+                logAudit("CISCO_FTD_IPS_EXPORT", `Exported FTD/FMC IPS events (${windowKey}): ${res.rows.length} events`, userId).catch(() => {});
+            }
+            return NextResponse.json({ tab: "ips", window: windowKey, ...res });
+        }
 
         if (tab === "logs") {
             const streamParam = (searchParams.get("stream") || "audit").toLowerCase();

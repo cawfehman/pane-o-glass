@@ -7,7 +7,8 @@ const httpsAgent = new https.Agent({ rejectUnauthorized: false });
 const GRAYLOG_STREAMS = {
     audit: process.env.GRAYLOG_FMC_AUDIT_STREAM_ID || "6a3c37426c3df4862be22440",
     kel3140: process.env.GRAYLOG_FTD_KEL3140_STREAM_ID || "69248813fdd3a42c0c71c19e",
-    wdc4110: process.env.GRAYLOG_FTD_WDC4110_STREAM_ID || "692f2262ae54205382c89a5b"
+    wdc4110: process.env.GRAYLOG_FTD_WDC4110_STREAM_ID || "692f2262ae54205382c89a5b",
+    ips: process.env.GRAYLOG_FMC_IPS_STREAM_ID || ""
 };
 
 function getFmcBaseUrl(): string {
@@ -336,5 +337,181 @@ export async function queryFmcGraylogStream(
             level: m.level ?? null,
             message: String(m.message || "")
         }))
+    };
+}
+
+export interface FtdIpsEvent {
+    id: string;
+    timestamp: string;
+    firewall: string;
+    sid: string;
+    message: string;
+    classification: string;
+    impact: string;
+    priority: string; // "1" | "2" | "3" | "High" | "Medium" | "Low"
+    action: string; // "Dropped" | "Would Drop" | "Alerted"
+    protocol: string;
+    srcIp: string;
+    srcPort: string;
+    dstIp: string;
+    dstPort: string;
+    zoneFlow: string;
+    rawMessage: string;
+}
+
+function parseFtdIpsMessage(m: any, fallbackSource: string, idx: number): FtdIpsEvent | null {
+    const raw = String(m.message || "");
+    if (!raw) return null;
+
+    // Format 1: FTD direct %FTD-1-430001 structured key-value event
+    if (raw.includes("430001")) {
+        const kv = (key: string) => {
+            const match = raw.match(new RegExp(`${key}:\\s*([^,]+)`, "i"));
+            return match ? match[1].trim() : "";
+        };
+        const gid = kv("GID") || "1";
+        const sidNum = kv("SID") || kv("SignatureID");
+        const rev = kv("Revision") || "1";
+        const sid = sidNum ? `${gid}:${sidNum}:${rev}` : "430001";
+        const ruleMsg = kv("IntrusionRuleMessage") || kv("Message") || "FTD Intrusion Event";
+        const prioRaw = kv("EventPriority") || kv("Priority") || "Medium";
+        const inlineRes = kv("InlineResult") || kv("Action") || "Alerted";
+        const inZone = kv("IngressZone");
+        const outZone = kv("EgressZone");
+        return {
+            id: `${m.timestamp || idx}-${idx}`,
+            timestamp: String(m.timestamp || ""),
+            firewall: String(m.source || fallbackSource),
+            sid,
+            message: ruleMsg,
+            classification: kv("Classification") || "Intrusion",
+            impact: kv("Impact") || "—",
+            priority: prioRaw,
+            action: inlineRes,
+            protocol: kv("Protocol") || "tcp",
+            srcIp: kv("SrcIP") || "",
+            srcPort: kv("SrcPort") || "",
+            dstIp: kv("DstIP") || "",
+            dstPort: kv("DstPort") || "",
+            zoneFlow: inZone && outZone ? `${inZone} → ${outZone}` : (inZone || outZone || "—"),
+            rawMessage: raw
+        };
+    }
+
+    // Format 2: FMC Syslog Alert ([1:67593:2] "RULE" [Impact: ...] From "WDC-FTD-1" ... [Classification: ...] [Priority: 1] {tcp} src:sp->dst:dp)
+    const fmcMatch = raw.match(/\[(\d+:\d+:\d+)\]\s+"([^"]+)"/);
+    if (fmcMatch) {
+        const impactMatch = raw.match(/\[Impact:\s*([^\]]+)\]/i);
+        const fromMatch = raw.match(/From\s+"([^"]+)"/i);
+        const classMatch = raw.match(/\[Classification:\s*([^\]]+)\]/i);
+        const prioMatch = raw.match(/\[Priority:\s*([^\]]+)\]/i);
+        const flowMatch = raw.match(/\{([^}]+)\}\s+([\d.]+)(?::(\d+))?(?:\s*\([^)]*\))?\s*->\s*([\d.]+)(?::(\d+))?/i);
+        const isDropped = /drop|block|reset/i.test(raw);
+        return {
+            id: `${m.timestamp || idx}-${idx}`,
+            timestamp: String(m.timestamp || ""),
+            firewall: fromMatch ? fromMatch[1].trim() : String(m.source || fallbackSource),
+            sid: fmcMatch[1],
+            message: fmcMatch[2].trim(),
+            classification: classMatch ? classMatch[1].trim() : "Intrusion",
+            impact: impactMatch ? impactMatch[1].trim() : "—",
+            priority: prioMatch ? prioMatch[1].trim() : "2",
+            action: isDropped ? "Dropped" : "Alerted",
+            protocol: flowMatch ? flowMatch[1].trim() : "tcp",
+            srcIp: flowMatch ? flowMatch[2] : "",
+            srcPort: flowMatch?.[3] || "",
+            dstIp: flowMatch ? flowMatch[4] : "",
+            dstPort: flowMatch?.[5] || "",
+            zoneFlow: "—",
+            rawMessage: raw
+        };
+    }
+
+    return null;
+}
+
+export async function queryFtdIpsEvents(rangeSeconds: number, q = "", limit = 300) {
+    const cfg = getPrimaryGraylogConfig();
+    if (!cfg) return { configured: false, totalResults: 0, summary: null, topSignatures: [], rows: [] as FtdIpsEvent[] };
+
+    const targets: Array<{ name: string; id: string; query: string }> = [];
+    const userClause = q.trim() ? ` AND "${q.trim().replace(/"/g, '\\"')}"` : "";
+
+    if (GRAYLOG_STREAMS.ips) {
+        targets.push({ name: "FMC IPS", id: GRAYLOG_STREAMS.ips, query: q.trim() ? `"${q.trim().replace(/"/g, '\\"')}"` : "*" });
+    } else {
+        targets.push(
+            { name: "FTD-WDC4110", id: GRAYLOG_STREAMS.wdc4110, query: `("430001" OR "IntrusionRuleMessage")${userClause}` },
+            { name: "FTD-Kel3140", id: GRAYLOG_STREAMS.kel3140, query: `("430001" OR "IntrusionRuleMessage")${userClause}` },
+            { name: "FMC Audit", id: GRAYLOG_STREAMS.audit, query: `("Classification:" AND "Priority:")${userClause}` }
+        );
+    }
+
+    const responses = await Promise.all(
+        targets.map(t =>
+            axios.get(
+                `${cfg.baseUrl}/api/search/universal/relative?${new URLSearchParams({
+                    query: t.query,
+                    range: String(rangeSeconds),
+                    filter: `streams:${t.id}`,
+                    limit: String(limit),
+                    sort: "timestamp:desc"
+                }).toString()}`,
+                {
+                    httpsAgent,
+                    headers: {
+                        Authorization: cfg.authHeader,
+                        Accept: "application/json",
+                        "X-Requested-By": "pane-o-glass"
+                    },
+                    timeout: 15000
+                }
+            ).then(res => ({ name: t.name, data: res.data })).catch(() => ({ name: t.name, data: { total_results: 0, messages: [] } }))
+        )
+    );
+
+    const rows: FtdIpsEvent[] = [];
+    let totalRaw = 0;
+    for (const r of responses) {
+        totalRaw += Number(r.data?.total_results || 0);
+        const msgs = Array.isArray(r.data?.messages) ? r.data.messages.map((m: any) => m.message || {}) : [];
+        msgs.forEach((m: any, idx: number) => {
+            const parsed = parseFtdIpsMessage(m, r.name, idx);
+            if (parsed) rows.push(parsed);
+        });
+    }
+
+    rows.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+
+    const sigMap = new Map<string, { sid: string; message: string; count: number }>();
+    const attackers = new Set<string>();
+    let priority1 = 0;
+    let dropped = 0;
+    for (const r of rows) {
+        if (r.srcIp) attackers.add(r.srcIp);
+        if (r.priority === "1" || /high|critical/i.test(r.priority)) priority1++;
+        if (/drop|block/i.test(r.action)) dropped++;
+        const k = `[${r.sid}] ${r.message}`;
+        const cur = sigMap.get(k) || { sid: r.sid, message: r.message, count: 0 };
+        cur.count++;
+        sigMap.set(k, cur);
+    }
+
+    const topSignatures = Array.from(sigMap.values())
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 8);
+
+    return {
+        configured: true,
+        totalResults: Math.max(totalRaw, rows.length),
+        summary: {
+            total: rows.length,
+            priority1,
+            dropped,
+            alerted: rows.length - dropped,
+            uniqueAttackers: attackers.size
+        },
+        topSignatures,
+        rows
     };
 }

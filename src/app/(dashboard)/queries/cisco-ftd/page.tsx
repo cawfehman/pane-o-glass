@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
     ShieldCheck, RefreshCw, Download, Search, AlertTriangle, CheckCircle2,
-    Terminal, Play, Activity, Server, FileText, Ban, Network
+    Terminal, Play, Activity, Server, FileText, Ban, Network, ShieldAlert
 } from "lucide-react";
 import { PaginationControls } from "@/components/common/PaginationControls";
 import {
@@ -12,7 +12,7 @@ import {
     type EntityDrawerTarget
 } from "@/components/enrichment/EntityEnrichmentDrawer";
 
-type TabKey = "fleet" | "inspector" | "alerts" | "logs";
+type TabKey = "fleet" | "ips" | "inspector" | "alerts" | "logs";
 
 function csvSafe(val: unknown): string {
     const raw = val === null || val === undefined ? "" : String(val);
@@ -89,6 +89,15 @@ export default function CiscoFtdMonitorPage() {
     const [logPage, setLogPage] = useState(1);
     const [logPageSize, setLogPageSize] = useState(50);
 
+    // IPS / Intrusion Events state
+    const [ipsWindow, setIpsWindow] = useState<"15m" | "1h" | "24h">("24h");
+    const [ipsSearchInput, setIpsSearchInput] = useState("");
+    const [ipsQuery, setIpsQuery] = useState("");
+    const [ipsData, setIpsData] = useState<any>(null);
+    const [ipsLoading, setIpsLoading] = useState(false);
+    const [ipsPage, setIpsPage] = useState(1);
+    const [ipsPageSize, setIpsPageSize] = useState(50);
+
     const fetchFleet = useCallback(async (force = false) => {
         setLoading(true);
         setError(null);
@@ -131,6 +140,51 @@ export default function CiscoFtdMonitorPage() {
     useEffect(() => {
         if (tab === "logs") fetchLogs();
     }, [tab, fetchLogs]);
+
+    const fetchIps = useCallback(async () => {
+        setIpsLoading(true);
+        try {
+            const params = new URLSearchParams({ tab: "ips", window: ipsWindow });
+            if (ipsQuery) params.set("q", ipsQuery);
+            const res = await fetch(`/api/cisco-ftd?${params.toString()}`, { cache: "no-store" });
+            const json = await res.json();
+            if (!res.ok) throw new Error(json.error || "Failed to query IPS events");
+            setIpsData(json);
+            setIpsPage(1);
+        } catch (err: any) {
+            setError(err.message || "Failed to query FTD IPS events");
+        } finally {
+            setIpsLoading(false);
+        }
+    }, [ipsWindow, ipsQuery]);
+
+    useEffect(() => {
+        if (tab === "ips") fetchIps();
+    }, [tab, fetchIps]);
+
+    const ipsRows: any[] = useMemo(() => (Array.isArray(ipsData?.rows) ? ipsData.rows : []), [ipsData]);
+    const paginatedIps = useMemo(() => {
+        const start = (ipsPage - 1) * ipsPageSize;
+        return ipsRows.slice(start, start + ipsPageSize);
+    }, [ipsRows, ipsPage, ipsPageSize]);
+
+    const handleExportIpsCsv = () => {
+        if (!ipsRows.length) return;
+        fetch(`/api/cisco-ftd?tab=ips&window=${ipsWindow}&export=1`).catch(() => {});
+        const headers = ["Timestamp", "Firewall", "Priority", "Impact", "Action", "SID", "Rule Message", "Classification", "Protocol", "Source IP", "Source Port", "Dest IP", "Dest Port"];
+        const lines = ipsRows.map(r => [
+            r.timestamp, r.firewall, r.priority, r.impact, r.action, r.sid,
+            r.message, r.classification, r.protocol, r.srcIp, r.srcPort, r.dstIp, r.dstPort
+        ]);
+        const csv = [headers.map(csvSafe).join(","), ...lines.map(l => l.map(csvSafe).join(","))].join("\r\n");
+        const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `cisco-ftd-ips-${ipsWindow}-${new Date().toISOString().slice(0, 10)}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+    };
 
     const devices: any[] = useMemo(() => (Array.isArray(fleet?.devices) ? fleet.devices : []), [fleet]);
     const haPairs: any[] = useMemo(() => (Array.isArray(fleet?.haPairs) ? fleet.haPairs : []), [fleet]);
@@ -275,7 +329,7 @@ export default function CiscoFtdMonitorPage() {
                     </button>
                     <button
                         type="button"
-                        onClick={() => { fetchFleet(true); if (tab === "logs") fetchLogs(); }}
+                        onClick={() => { fetchFleet(true); if (tab === "logs") fetchLogs(); if (tab === "ips") fetchIps(); }}
                         disabled={loading}
                         className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                     >
@@ -363,6 +417,18 @@ export default function CiscoFtdMonitorPage() {
                 >
                     <Server size={15} />
                     Fleet &amp; HA Health ({devices.length})
+                </button>
+                <button
+                    type="button"
+                    onClick={() => setTab("ips")}
+                    className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 border transition cursor-pointer ${
+                        tab === "ips"
+                            ? "bg-rose-500/15 text-rose-300 border-rose-500/40"
+                            : "bg-slate-900/60 text-slate-400 border-slate-800 hover:text-slate-200"
+                    }`}
+                >
+                    <ShieldAlert size={15} />
+                    IPS / Intrusion Events
                 </button>
                 <button
                     type="button"
@@ -555,6 +621,208 @@ export default function CiscoFtdMonitorPage() {
                                                 </td>
                                             </tr>
                                         ))
+                                    )}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* ================= TAB 1B: IPS / INTRUSION EVENTS ================= */}
+            {tab === "ips" && (
+                <div className="space-y-4">
+                    {ipsData?.summary && (
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                            <div className="glass-panel p-4 rounded-xl border border-slate-800/80">
+                                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Intrusion Events</div>
+                                <div className="text-2xl font-bold text-white mt-1">{Number(ipsData.summary.total || 0).toLocaleString()}</div>
+                                <div className="text-[11px] text-slate-500 mt-0.5">Parsed in {ipsWindow.toUpperCase()}</div>
+                            </div>
+                            <div className="glass-panel p-4 rounded-xl border border-rose-500/35">
+                                <div className="text-[11px] font-semibold uppercase tracking-wider text-rose-300">Priority 1 / High</div>
+                                <div className="text-2xl font-bold text-rose-200 mt-1">{Number(ipsData.summary.priority1 || 0).toLocaleString()}</div>
+                                <div className="text-[11px] text-slate-500 mt-0.5">Highest severity Snort alerts</div>
+                            </div>
+                            <div className="glass-panel p-4 rounded-xl border border-emerald-500/30">
+                                <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">Dropped / Blocked</div>
+                                <div className="text-2xl font-bold text-emerald-200 mt-1">{Number(ipsData.summary.dropped || 0).toLocaleString()}</div>
+                                <div className="text-[11px] text-slate-500 mt-0.5">{Number(ipsData.summary.alerted || 0).toLocaleString()} alerted</div>
+                            </div>
+                            <div className="glass-panel p-4 rounded-xl border border-amber-500/30">
+                                <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-300">Unique Source IPs</div>
+                                <div className="text-2xl font-bold text-amber-200 mt-1">{Number(ipsData.summary.uniqueAttackers || 0).toLocaleString()}</div>
+                                <div className="text-[11px] text-slate-500 mt-0.5">Click any IP to inspect/shun</div>
+                            </div>
+                        </div>
+                    )}
+
+                    {Array.isArray(ipsData?.topSignatures) && ipsData.topSignatures.length > 0 && (
+                        <div className="glass-panel p-4 rounded-xl border border-slate-800/80">
+                            <div className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2.5">Top Snort Signatures</div>
+                            <div className="flex flex-wrap gap-2">
+                                {ipsData.topSignatures.map((s: any) => (
+                                    <button
+                                        key={`${s.sid}-${s.message}`}
+                                        type="button"
+                                        onClick={() => { setIpsSearchInput(s.sid); setIpsQuery(s.sid); }}
+                                        className="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-xs text-rose-200 flex items-center gap-2 cursor-pointer"
+                                    >
+                                        <span className="font-mono text-[10px] text-rose-300">[{s.sid}]</span>
+                                        <span className="truncate max-w-[260px]">{s.message}</span>
+                                        <span className="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-200 font-mono text-[10px] font-bold">{s.count}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+
+                    <div className="glass-panel rounded-xl border border-slate-800/80 overflow-hidden">
+                        <div className="p-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <div className="flex items-center rounded-lg bg-slate-950 border border-slate-800 p-0.5">
+                                    {(["15m", "1h", "24h"] as const).map(w => (
+                                        <button
+                                            key={w}
+                                            type="button"
+                                            onClick={() => setIpsWindow(w)}
+                                            className={`px-2.5 py-1 text-[11px] font-semibold rounded cursor-pointer ${
+                                                ipsWindow === w ? "bg-rose-600 text-white" : "text-slate-400 hover:text-white"
+                                            }`}
+                                        >
+                                            {w.toUpperCase()}
+                                        </button>
+                                    ))}
+                                </div>
+                                <form
+                                    onSubmit={e => { e.preventDefault(); setIpsQuery(ipsSearchInput.trim()); }}
+                                    className="flex items-center gap-2"
+                                >
+                                    <input
+                                        type="text"
+                                        value={ipsSearchInput}
+                                        onChange={e => setIpsSearchInput(e.target.value)}
+                                        placeholder="Search SID, IP, rule, or classification..."
+                                        className="px-3 py-1.5 text-xs rounded-lg bg-slate-950 border border-slate-700 text-white w-64"
+                                    />
+                                    <button type="submit" className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 cursor-pointer">
+                                        Search
+                                    </button>
+                                </form>
+                            </div>
+
+                            <button
+                                type="button"
+                                onClick={handleExportIpsCsv}
+                                disabled={ipsRows.length === 0}
+                                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                            >
+                                <Download size={14} /> Export IPS CSV
+                            </button>
+                        </div>
+
+                        {ipsRows.length > 0 && (
+                            <div className="px-3 py-2 border-b border-slate-800/80">
+                                <PaginationControls
+                                    totalRecords={ipsRows.length}
+                                    page={ipsPage}
+                                    limit={ipsPageSize}
+                                    limitOptions={[25, 50, 100, 250]}
+                                    onPageChange={setIpsPage}
+                                    onLimitChange={l => { setIpsPageSize(l); setIpsPage(1); }}
+                                    showLimitSelector={true}
+                                />
+                            </div>
+                        )}
+
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left border-collapse text-xs">
+                                <thead>
+                                    <tr className="border-b border-slate-800 bg-slate-900/70 text-[11px] uppercase tracking-wider text-slate-400">
+                                        <th className="py-2.5 px-3">Timestamp</th>
+                                        <th className="py-2.5 px-3">Priority / Impact</th>
+                                        <th className="py-2.5 px-3">Snort Signature</th>
+                                        <th className="py-2.5 px-3">Action</th>
+                                        <th className="py-2.5 px-3">Source</th>
+                                        <th className="py-2.5 px-3">Destination</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-800/60">
+                                    {ipsLoading ? (
+                                        <tr>
+                                            <td colSpan={6} className="py-12 text-center text-slate-400">
+                                                <RefreshCw size={18} className="animate-spin inline mr-2 text-rose-400" />
+                                                Querying FTD / FMC Intrusion Events...
+                                            </td>
+                                        </tr>
+                                    ) : paginatedIps.length === 0 ? (
+                                        <tr>
+                                            <td colSpan={6} className="py-10 text-center text-slate-400">
+                                                No Snort Intrusion Events (%FTD-1-430001 or FMC Syslog Alerts) observed in this window yet.
+                                            </td>
+                                        </tr>
+                                    ) : (
+                                        paginatedIps.map(r => {
+                                            const isP1 = r.priority === "1" || /high|critical/i.test(r.priority);
+                                            const isDrop = /drop|block/i.test(r.action);
+                                            return (
+                                                <tr key={r.id} className="hover:bg-slate-800/35">
+                                                    <td className="py-2.5 px-3 font-mono text-[11px] text-slate-300 whitespace-nowrap">
+                                                        <div>{formatTs(r.timestamp)}</div>
+                                                        <div className="text-[10px] text-slate-500">{r.firewall}</div>
+                                                    </td>
+                                                    <td className="py-2.5 px-3 whitespace-nowrap">
+                                                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${
+                                                            isP1
+                                                                ? "bg-rose-500/20 text-rose-300 border-rose-500/45"
+                                                                : "bg-amber-500/20 text-amber-300 border-amber-500/45"
+                                                        }`}>
+                                                            P{r.priority}
+                                                        </span>
+                                                        {r.impact && r.impact !== "—" && (
+                                                            <div className="text-[10px] text-slate-400 mt-0.5">{r.impact}</div>
+                                                        )}
+                                                    </td>
+                                                    <td className="py-2.5 px-3">
+                                                        <div className="text-slate-100 font-medium max-w-[340px]" title={r.message}>
+                                                            <span className="font-mono text-[11px] text-rose-300 mr-1.5">[{r.sid}]</span>
+                                                            {r.message}
+                                                        </div>
+                                                        <div className="text-[10px] text-slate-400">{r.classification}</div>
+                                                    </td>
+                                                    <td className="py-2.5 px-3 whitespace-nowrap">
+                                                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                                            isDrop
+                                                                ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                                                                : "bg-amber-500/15 text-amber-300 border-amber-500/35"
+                                                        }`}>
+                                                            {r.action}
+                                                        </span>
+                                                    </td>
+                                                    <td className="py-2.5 px-3 whitespace-nowrap font-mono">
+                                                        {r.srcIp ? (
+                                                            <div className="flex items-center gap-1">
+                                                                <EntityHoverTrigger ip={r.srcIp} onOpenDrawer={setDrawerTarget}>
+                                                                    <span className="text-sky-300 hover:underline">{r.srcIp}</span>
+                                                                </EntityHoverTrigger>
+                                                                {r.srcPort ? <span className="text-slate-500">:{r.srcPort}</span> : null}
+                                                            </div>
+                                                        ) : "—"}
+                                                    </td>
+                                                    <td className="py-2.5 px-3 whitespace-nowrap font-mono">
+                                                        {r.dstIp ? (
+                                                            <div className="flex items-center gap-1">
+                                                                <EntityHoverTrigger ip={r.dstIp} onOpenDrawer={setDrawerTarget}>
+                                                                    <span className="text-amber-300 hover:underline">{r.dstIp}</span>
+                                                                </EntityHoverTrigger>
+                                                                {r.dstPort ? <span className="text-slate-400">:{r.dstPort}</span> : null}
+                                                            </div>
+                                                        ) : "—"}
+                                                        <div className="text-[10px] text-slate-500">{r.protocol}</div>
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })
                                     )}
                                 </tbody>
                             </table>
