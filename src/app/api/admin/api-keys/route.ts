@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { createApiKey, API_SCOPES, isApiGloballyEnabled, setApiGloballyEnabled } from "@/lib/api-keys";
+import { createApiKey, API_SCOPES, isApiGloballyEnabled, setApiGloballyEnabled, validateRequestedScopes } from "@/lib/api-keys";
 import { logAudit } from "@/lib/audit";
 import { hasPermission } from "@/app/actions/permissions";
 
@@ -84,7 +84,15 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: "A valid name/label for the API Key is required." }, { status: 400 });
         }
 
-        const validScopes = Array.isArray(scopes) && scopes.length > 0 ? scopes : ["intel:read"];
+        const scopeCheck = await validateRequestedScopes(
+            Array.isArray(scopes) && scopes.length > 0 ? scopes : ["intel:read"],
+            role,
+            userId
+        );
+        if (!scopeCheck.valid) {
+            return NextResponse.json({ error: scopeCheck.error || "Invalid scopes requested." }, { status: 403 });
+        }
+        const validScopes = scopeCheck.scopes;
         // Non-admin users are strictly forced to PERSONAL tokens tied to their own account
         const keyType = isAdmin && type === "SERVICE" ? "SERVICE" : "PERSONAL";
         const targetUserId = keyType === "PERSONAL" ? (userId || session?.user?.id) : null;

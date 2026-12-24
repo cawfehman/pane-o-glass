@@ -604,8 +604,10 @@ export async function getPermissionsDiagnostic() {
             } catch {}
         }
 
+        const redactDbUrl = (u: string) => u.replace(/(:\/\/[^:@/]+:)[^@/]+(@)/, "$1***$2");
+
         return {
-            databaseUrl: process.env.DATABASE_URL,
+            databaseUrl: redactDbUrl(rawDbUrl),
             cwd: process.cwd(),
             absDbPath,
             dbFileExists: exists,
@@ -618,9 +620,7 @@ export async function getPermissionsDiagnostic() {
     } catch (error) {
         return { 
             error: String(error),
-            stack: (error as any)?.stack,
-            cwd: process.cwd(),
-            env: process.env.DATABASE_URL
+            cwd: process.cwd()
         };
     }
 }

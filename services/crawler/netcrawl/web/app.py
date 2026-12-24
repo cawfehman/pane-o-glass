@@ -1,8 +1,10 @@
 """FastAPI web application for NetCrawl."""
 
 from __future__ import annotations
+import hmac
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from fastapi import FastAPI, HTTPException, Request
@@ -95,7 +97,18 @@ def create_app(db_path: str = "data/crawler.db", snapshots_dir: str = "snapshots
         }
 
     @app.post("/api/crawl")
-    def trigger_crawl(req: CrawlRequest):
+    def trigger_crawl(req: CrawlRequest, request: Request):
+        # Prevent unauthenticated live crawls (which could be pointed at an attacker's SSH server)
+        if not req.use_mock:
+            expected_token = os.environ.get("NETCRAWL_WEB_API_TOKEN", "").strip()
+            auth_header = request.headers.get("authorization", "")
+            provided = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+            if not expected_token or not provided or not hmac.compare_digest(provided, expected_token):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Live crawls via the standalone NetCrawl web API are disabled without NETCRAWL_WEB_API_TOKEN."
+                )
+
         seeds = req.seeds or ["10.100.1.1"]
         crawler = NetworkCrawler(
             seed_devices=seeds,

@@ -40,7 +40,7 @@ Pane-O-Glass is a hardened, role-based Information Security utility suite. It pr
 5. Start development server: `npm run dev`
 
 ### Initial Seeding
-To set up the default admin user and initial permissions, visit: `http://localhost:3000/api/seed`
+Initial user provisioning is handled automatically via Active Directory (`InfoSecTools_*` group mapping) or via the local admin CLI scripts.
 
 ## 📖 Documentation Reference
 Detailed help files and usage guides for the backend CLI tools are available in the `docs/` folder:

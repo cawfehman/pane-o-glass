@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import crypto from "crypto";
 import { isIpInSubnet } from "@/lib/ip-subnet";
+import { hasPermission } from "@/app/actions/permissions";
 
 export const API_SCOPES = [
     {
@@ -41,6 +42,52 @@ export const API_SCOPES = [
 ] as const;
 
 export type ApiScope = typeof API_SCOPES[number]["id"];
+
+const VALID_SCOPE_IDS = new Set<string>(API_SCOPES.map(s => s.id));
+
+const SCOPE_REQUIRED_TOOL: Record<string, string> = {
+    "intel:read": "threat-intel",
+    "intel:track": "threat-intel",
+    "guardian:read": "firewall",
+    "vpn:read": "vpn",
+    "ise:read": "ise",
+    "crawler:read": "crawler",
+    "audit:read": "__ADMIN_ONLY__"
+};
+
+export async function validateRequestedScopes(
+    requested: unknown,
+    role: string,
+    userId?: string
+): Promise<{ valid: boolean; scopes: string[]; error?: string }> {
+    if (!Array.isArray(requested) || requested.length === 0) {
+        return { valid: false, scopes: [], error: "At least one valid scope is required." };
+    }
+    const isAdmin = String(role || "").toUpperCase() === "ADMIN";
+    const normalized = Array.from(new Set(requested.map(s => String(s || "").trim()).filter(Boolean)));
+
+    for (const scope of normalized) {
+        if (scope === "*") {
+            if (!isAdmin) {
+                return { valid: false, scopes: [], error: "Forbidden: Wildcard '*' scope is restricted to administrators." };
+            }
+            continue;
+        }
+        if (!VALID_SCOPE_IDS.has(scope)) {
+            return { valid: false, scopes: [], error: `Invalid API scope '${scope}'.` };
+        }
+        if (!isAdmin) {
+            const requiredTool = SCOPE_REQUIRED_TOOL[scope];
+            if (requiredTool === "__ADMIN_ONLY__") {
+                return { valid: false, scopes: [], error: `Forbidden: Scope '${scope}' is restricted to administrators.` };
+            }
+            if (requiredTool && !(await hasPermission(role, requiredTool, userId))) {
+                return { valid: false, scopes: [], error: `Forbidden: You lack '${requiredTool}' permission required for scope '${scope}'.` };
+            }
+        }
+    }
+    return { valid: true, scopes: normalized };
+}
 
 /**
  * Hash raw API key with SHA-256 for secure database storage.
@@ -108,19 +155,25 @@ export async function createApiKey(params: {
 }
 
 /**
- * Extract caller's real client IP address from standard reverse-proxy headers.
+ * Extract caller's real client IP address safely without trusting spoofable leftmost X-Forwarded-For values.
+ * Prefers reverse-proxy-overwritten X-Real-IP / CF-Connecting-IP, or the rightmost trusted hop in X-Forwarded-For.
  */
 export function getClientIp(req: Request): string {
-    const forwarded = req.headers.get("x-forwarded-for");
-    if (forwarded) {
-        const first = forwarded.split(",")[0].trim();
-        if (first) return first;
-    }
+    const cfIp = req.headers.get("cf-connecting-ip");
+    if (cfIp && cfIp.trim()) return cfIp.trim();
+
     const realIp = req.headers.get("x-real-ip");
     if (realIp && realIp.trim()) return realIp.trim();
 
-    const cfIp = req.headers.get("cf-connecting-ip");
-    if (cfIp && cfIp.trim()) return cfIp.trim();
+    const forwarded = req.headers.get("x-forwarded-for");
+    if (forwarded) {
+        const parts = forwarded.split(",").map(s => s.trim()).filter(Boolean);
+        if (parts.length > 0) {
+            const trustedHops = Math.max(1, Number(process.env.TRUSTED_PROXY_HOPS || 1));
+            const idx = Math.max(0, parts.length - trustedHops);
+            return parts[idx];
+        }
+    }
 
     return "127.0.0.1";
 }
@@ -254,10 +307,38 @@ export async function validateApiKeyRequest(
         }
     }
 
-    // 6. Check Scope / Permission
+    // 6. Check Scope / Permission & re-verify PERSONAL key owner's current permissions
+    if (keyRecord.type === "PERSONAL") {
+        if (!keyRecord.user) {
+            return {
+                authorized: false,
+                status: 403,
+                error: "Forbidden: Personal API key owner no longer exists."
+            };
+        }
+        const ownerRole = String(keyRecord.user.role || "USER").toUpperCase();
+        if (requiredScope && ownerRole !== "ADMIN") {
+            const requiredTool = SCOPE_REQUIRED_TOOL[requiredScope];
+            if (requiredTool === "__ADMIN_ONLY__") {
+                return {
+                    authorized: false,
+                    status: 403,
+                    error: `Forbidden: Scope '${requiredScope}' requires administrator role.`
+                };
+            }
+            if (requiredTool && !(await hasPermission(ownerRole, requiredTool, keyRecord.user.id))) {
+                return {
+                    authorized: false,
+                    status: 403,
+                    error: `Forbidden: Key owner no longer has '${requiredTool}' permission.`
+                };
+            }
+        }
+    }
+
     if (requiredScope) {
-        // Support backward compatibility (e.g. legacy shun:read satisfies intel:read)
-        const compatibleScopes = [requiredScope, "*"];
+        const allowWildcard = keyRecord.type === "SERVICE" || String(keyRecord.user?.role || "").toUpperCase() === "ADMIN";
+        const compatibleScopes = allowWildcard ? [requiredScope, "*"] : [requiredScope];
         if (requiredScope === "intel:read") compatibleScopes.push("shun:read");
         if (requiredScope === "shun:read") compatibleScopes.push("intel:read");
         if (requiredScope === "intel:track") compatibleScopes.push("intel:write", "shun:write");

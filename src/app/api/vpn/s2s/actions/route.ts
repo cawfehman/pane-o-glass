@@ -5,8 +5,10 @@ import { logAudit } from "@/lib/audit";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import path from "path";
+import net from "net";
 
 const execFileAsync = promisify(execFile);
+const SAFE_GW_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
 async function resolvePythonCommand(): Promise<string> {
     if (process.env.PYTHON_PATH) return process.env.PYTHON_PATH;
@@ -25,7 +27,7 @@ export async function POST(req: Request) {
         const session = await auth();
         const role = (session?.user as any)?.role || "USER";
 
-        if (!session?.user || !(await hasPermission(role, "vpn-s2s"))) {
+        if (!session?.user || !(await hasPermission(role, "vpn-s2s", session.user.id))) {
             return NextResponse.json({ error: "Forbidden: Access to Site-to-Site VPN operations is restricted." }, { status: 403 });
         }
 
@@ -40,6 +42,12 @@ export async function POST(req: Request) {
 
         if (!action || !peerIp) {
             return NextResponse.json({ error: "Missing required parameters: action and peerIp" }, { status: 400 });
+        }
+        if (net.isIP(peerIp) === 0) {
+            return NextResponse.json({ error: "Invalid peerIp: must be a valid IPv4 or IPv6 address." }, { status: 400 });
+        }
+        if (gatewayId && !SAFE_GW_ID_RE.test(gatewayId)) {
+            return NextResponse.json({ error: "Invalid gatewayId format." }, { status: 400 });
         }
 
         if (action === "ping") {
@@ -109,10 +117,23 @@ export async function POST(req: Request) {
                 if (isLive) {
                     args.push("--live");
                 }
+                const scopedEnv: NodeJS.ProcessEnv = {
+                    NODE_ENV: process.env.NODE_ENV,
+                    PATH: process.env.PATH,
+                    HOME: process.env.HOME,
+                    USERPROFILE: process.env.USERPROFILE,
+                    SYSTEMROOT: process.env.SYSTEMROOT,
+                    PYTHONIOENCODING: "utf-8",
+                    FIREWALL_CONFIG: process.env.FIREWALL_CONFIG,
+                    S2S_FIREWALL_CONFIG: process.env.S2S_FIREWALL_CONFIG,
+                    PANE_O_GLASS_MASTER_KEY_FILE: process.env.PANE_O_GLASS_MASTER_KEY_FILE,
+                    NETCRAWL_MASTER_KEY_FILE: process.env.NETCRAWL_MASTER_KEY_FILE,
+                    AUTH_SECRET: process.env.AUTH_SECRET
+                };
                 const { stdout } = await execFileAsync(pythonBin, args, {
                     cwd: process.cwd(),
                     timeout: 25000,
-                    env: { ...process.env, PYTHONIOENCODING: "utf-8" }
+                    env: scopedEnv
                 });
                 const parsed = JSON.parse(stdout);
                 if (Array.isArray(parsed)) {

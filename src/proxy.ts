@@ -6,8 +6,11 @@ export default NextAuth(authConfig).auth((req) => {
     // ---------------------------------------------------------
     // Logging Visitor Connections
     // ---------------------------------------------------------
+    const realIp = req.headers.get('cf-connecting-ip')?.trim() || req.headers.get('x-real-ip')?.trim();
     const xff = req.headers.get('x-forwarded-for');
-    const ip = xff ? xff.split(',')[0].trim() : (req as any).ip || req.headers.get('x-real-ip') || 'Unknown IP';
+    const xffParts = xff ? xff.split(',').map(s => s.trim()).filter(Boolean) : [];
+    const trustedHops = Math.max(1, Number(process.env.TRUSTED_PROXY_HOPS || 1));
+    const ip = realIp || (xffParts.length > 0 ? xffParts[Math.max(0, xffParts.length - trustedHops)] : null) || (req as any).ip || 'Unknown IP';
     const timestamp = new Date().toISOString();
     const method = req.method;
     const path = req.nextUrl.pathname;

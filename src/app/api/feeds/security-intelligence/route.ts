@@ -344,6 +344,31 @@ export async function getSecurityIntelligenceWhitelistFeed(forceRefresh = false)
 
 export const dynamic = "force-dynamic";
 
+function timingSafeKeyMatch(provided: string, expected: string): boolean {
+    const a = Buffer.from(provided, "utf-8");
+    const b = Buffer.from(expected, "utf-8");
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+}
+
+export async function isSecurityIntelligenceAuthorized(req: Request, url: URL): Promise<boolean> {
+    const requiredKey = (process.env.SECURITY_INTELLIGENCE_KEY || "").trim();
+    const headerKey =
+        req.headers.get("x-feed-key")?.trim() ||
+        req.headers.get("authorization")?.replace(/^Bearer\s+/i, "").trim() ||
+        "";
+    const queryKey = (url.searchParams.get("key") || "").trim();
+    const provided = headerKey || queryKey;
+
+    if (requiredKey && provided && timingSafeKeyMatch(provided, requiredKey)) {
+        return true;
+    }
+
+    // Fail closed if SECURITY_INTELLIGENCE_KEY is unset or invalid: require authenticated dashboard session
+    const session = await auth().catch(() => null);
+    return Boolean(session?.user);
+}
+
 // -----------------------------------------------------------------------------
 // 3. API ROUTE HANDLER (DISPATCHES BLOCK OR WHITELIST FEED)
 // -----------------------------------------------------------------------------
@@ -353,15 +378,10 @@ export async function GET(req: Request) {
         const format = url.searchParams.get("format") || "txt";
         const feedType = (url.searchParams.get("feed") || url.searchParams.get("type") || "block").toLowerCase();
         const tier = url.searchParams.get("tier") || "all";
-        const key = url.searchParams.get("key");
 
-        // 1. Validate authorization BEFORE updating poll timestamps or serving feed data
-        const requiredKey = process.env.SECURITY_INTELLIGENCE_KEY;
-        if (requiredKey && key !== requiredKey) {
-            const session = await auth().catch(() => null);
-            if (!session?.user) {
-                return new NextResponse("Unauthorized: Invalid Security Intelligence Key", { status: 401 });
-            }
+        // 1. Validate authorization (fail-closed + timing-safe) BEFORE updating poll timestamps or serving feed data
+        if (!(await isSecurityIntelligenceAuthorized(req, url))) {
+            return new NextResponse("Unauthorized: Valid Security Intelligence Key or authenticated session required", { status: 401 });
         }
 
         const isWhitelist = feedType === "whitelist" || feedType === "do-not-block" || feedType === "allow";

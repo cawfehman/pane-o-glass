@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
-import { getSecurityIntelligenceFeed, getSecurityIntelligenceWhitelistFeed } from "../route";
+import { getSecurityIntelligenceFeed, getSecurityIntelligenceWhitelistFeed, isSecurityIntelligenceAuthorized } from "../route";
 import { prisma } from "@/lib/prisma";
-import { auth } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -10,15 +9,10 @@ export async function GET(req: Request) {
         const url = new URL(req.url);
         const feedType = (url.searchParams.get("feed") || url.searchParams.get("type") || "block").toLowerCase();
         const tier = url.searchParams.get("tier") || "all";
-        const key = url.searchParams.get("key");
 
-        // Validate authorization before mutating poll setting
-        const requiredKey = process.env.SECURITY_INTELLIGENCE_KEY;
-        if (requiredKey && key !== requiredKey) {
-            const session = await auth().catch(() => null);
-            if (!session?.user) {
-                return new NextResponse("Unauthorized: Invalid Security Intelligence Key", { status: 401 });
-            }
+        // Validate authorization (fail-closed + timing-safe) before mutating poll setting
+        if (!(await isSecurityIntelligenceAuthorized(req, url))) {
+            return new NextResponse("Unauthorized: Valid Security Intelligence Key or authenticated session required", { status: 401 });
         }
 
         const isWhitelist = feedType === "whitelist" || feedType === "do-not-block" || feedType === "allow";

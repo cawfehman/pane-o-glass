@@ -92,28 +92,16 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
 
                     if (user) {
                         if (user.isRoleOverridden) {
-                            console.log(`[AUTH] User ${user.username} role is overridden locally. Keeping role: ${user.role}`);
-                        } else {
-                            if (!adRole) {
-                                console.log(`[AUTH] AD user ${cleanUsername} is not in any InfoSecTools groups. Falling back to database role: ${user.role}`);
-                            } else if (user.role !== adRole) {
-                                // If the user has a specialized role in the database (e.g. SYSTEMS, IAM, ANALYST, etc.)
-                                // and the AD group returned is merely the generic baseline "USER", do not demote them.
-                                // Instead, preserve their assigned role and lock isRoleOverridden so it stays permanent.
-                                if (adRole === "USER" && user.role !== "USER") {
-                                    console.log(`[AUTH] Preserving specialized database role '${user.role}' for AD user ${user.username} (locking role against default 'USER' group)`);
-                                    user = await prisma.user.update({
-                                        where: { id: user.id },
-                                        data: { isRoleOverridden: true }
-                                    });
-                                } else {
-                                    console.log(`[AUTH] Updating AD user ${user.username} role from ${user.role} to ${adRole}`);
-                                    user = await prisma.user.update({
-                                        where: { id: user.id },
-                                        data: { role: adRole }
-                                    });
-                                }
-                            }
+                            console.log(`[AUTH] User ${user.username} role is overridden locally by admin. Keeping role: ${user.role}`);
+                        } else if (!adRole) {
+                            await logAudit("LOGIN_FAILURE", `AD user ${cleanUsername} has been removed from all InfoSecTools groups. Denying login.`, user.id, clientIp);
+                            return null;
+                        } else if (user.role !== adRole) {
+                            console.log(`[AUTH] Syncing AD user ${user.username} role from ${user.role} to ${adRole}`);
+                            user = await prisma.user.update({
+                                where: { id: user.id },
+                                data: { role: adRole }
+                            });
                         }
                     } else {
                         if (!adRole) {
@@ -152,5 +140,47 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
             }
         })
     ],
+    callbacks: {
+        ...authConfig.callbacks,
+        async jwt({ token, user }) {
+            if (user) {
+                token.id = user.id;
+                token.role = (user as any).role;
+                token.sessionTimeout = (user as any).sessionTimeout;
+                token.revoked = false;
+                return token;
+            }
+            if (token?.id) {
+                try {
+                    const dbUser = await prisma.user.findUnique({
+                        where: { id: String(token.id) },
+                        select: { id: true, role: true, sessionTimeout: true }
+                    });
+                    if (!dbUser) {
+                        token.revoked = true;
+                        token.role = "REVOKED";
+                    } else {
+                        token.role = dbUser.role;
+                        token.sessionTimeout = dbUser.sessionTimeout;
+                        token.revoked = false;
+                    }
+                } catch {
+                    // Fail closed if DB lookup fails unexpectedly
+                }
+            }
+            return token;
+        },
+        async session({ session, token }) {
+            if (!token || token.revoked) {
+                return { ...session, user: undefined as any };
+            }
+            if (session.user) {
+                session.user.id = token.id as string;
+                (session.user as any).role = token.role;
+                (session.user as any).sessionTimeout = token.sessionTimeout;
+            }
+            return session;
+        }
+    }
 })
 

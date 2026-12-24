@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { logAudit } from "@/lib/audit";
 import { hasPermission } from "@/app/actions/permissions";
+import { validateRequestedScopes } from "@/lib/api-keys";
 
 export const dynamic = "force-dynamic";
 
@@ -39,7 +40,13 @@ export async function PATCH(
         const data: any = {};
         if (typeof isActive === "boolean") data.isActive = isActive;
         if (typeof allowedIps === "string" || allowedIps === null) data.allowedIps = allowedIps ? allowedIps.trim() : null;
-        if (Array.isArray(scopes) && scopes.length > 0) data.scopes = scopes;
+        if (Array.isArray(scopes) && scopes.length > 0) {
+            const scopeCheck = await validateRequestedScopes(scopes, role, userId);
+            if (!scopeCheck.valid) {
+                return NextResponse.json({ error: scopeCheck.error || "Invalid scopes requested." }, { status: 403 });
+            }
+            data.scopes = scopeCheck.scopes;
+        }
         if (typeof name === "string" && name.trim()) data.name = name.trim();
 
         const updated = await prisma.apiKey.update({

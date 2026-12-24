@@ -12,21 +12,14 @@ crawler:
   # Primary SSH credentials (can be overridden via CLI --username/--password/--key-file/--ask-pass
   # or environment variables: NETCRAWL_USER, NETCRAWL_PASS, NETCRAWL_SECRET, NETCRAWL_KEY_FILE)
   credentials:
-    username: "admin"
-    password: "ciscopassword"
+    username: ""
+    password: ""     # Set via NETCRAWL_USER / NETCRAWL_PASS in encrypted .env
     secret: ""       # Enable secret if needed for privileged exec commands
     port: 22
     key_file: ""     # Optional path to private key: e.g. "~/.ssh/id_rsa"
 
-  # Fallback credentials: If primary authentication fails on any switch/router,
-  # the crawler will automatically attempt these profiles in sequential order.
-  # Useful when some switches are on TACACS+/RADIUS and others use local emergency credentials.
-  fallback_credentials:
-    - username: "localadmin"
-      password: "emergencybackup"
-      secret: "emergencypriv"
-    # - username: "svc-crawler"
-    #   key_file: "/etc/netcrawl/id_ed25519"
+  # Fallback credentials: Configure via NETCRAWL_FALLBACK_CREDENTIALS in encrypted .env
+  fallback_credentials: []
 
   # Device naming pattern: aaa-bbb-cccc-d
   # aaa: 3-digit site code
@@ -62,5 +55,5 @@ storage:
   maps_dir: "maps"
 
 web:
-  host: "0.0.0.0"
+  host: "127.0.0.1"
   port: 8080

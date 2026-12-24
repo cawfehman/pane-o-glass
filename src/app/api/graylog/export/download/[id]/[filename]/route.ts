@@ -14,22 +14,41 @@ export async function GET(
 ) {
     try {
         const session = await auth();
-        const role = (session?.user as any)?.role;
+        const role = String((session?.user as any)?.role || "USER").toUpperCase();
 
-        if (!session?.user || !(await hasPermission(role, "graylog-exporter"))) {
+        if (!session?.user || !(await hasPermission(role, "graylog-exporter", session.user.id))) {
             return new NextResponse("Forbidden", { status: 403 });
         }
 
         const { id, filename } = await params;
+
+        // Validate that id is a real GraylogExportJob in PostgreSQL (prevents path traversal via id=../..)
+        if (!id || !/^[a-zA-Z0-9_-]{8,64}$/.test(id)) {
+            return new NextResponse("Bad Request: Invalid export job ID.", { status: 400 });
+        }
+        const job = await prisma.graylogExportJob.findUnique({
+            where: { id },
+            select: { id: true, createdBy: true }
+        });
+        if (!job) {
+            return new NextResponse("Export Job Not Found", { status: 404 });
+        }
+        const userIdentifiers = [session.user.id, session.user.name, session.user.email]
+            .filter(Boolean)
+            .map(v => String(v).toLowerCase());
+        if (role !== "ADMIN" && !userIdentifiers.includes(String(job.createdBy || "").toLowerCase())) {
+            return new NextResponse("Forbidden: You do not own this export job.", { status: 403 });
+        }
+
         const decodedFilename = decodeURIComponent(filename);
 
-        // Prevent path traversal
+        // Prevent path traversal on both base directory and filename
         const safeFilename = path.basename(decodedFilename);
-        const jobDir = path.resolve(getStorageBasePath(), id);
+        const baseDir = path.resolve(getStorageBasePath());
+        const jobDir = path.resolve(baseDir, job.id);
         const filePath = path.resolve(jobDir, safeFilename);
 
-        // Security check: Must reside within jobDir
-        if (!filePath.startsWith(jobDir)) {
+        if (!jobDir.startsWith(baseDir + path.sep) || !filePath.startsWith(jobDir + path.sep)) {
             return new NextResponse("Bad Request: Invalid path traversal attempt.", { status: 400 });
         }
 

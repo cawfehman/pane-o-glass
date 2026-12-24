@@ -14,9 +14,41 @@ import sys
 import os
 import re
 import json
+import ipaddress
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, List, Any, Optional
+
+_SAFE_USER_RE = re.compile(r"^[A-Za-z0-9._\\@-]{1,128}$")
+_SAFE_INTF_RE = re.compile(r"^[A-Za-z0-9._/-]{1,64}$")
+_ALLOWED_SESSION_TYPES = {"name", "ipaddress"}
+
+
+def _validate_ip(val: str, label: str = "IP address") -> str:
+    if not isinstance(val, str):
+        raise ValueError(f"Invalid {label}")
+    cleaned = val.strip()
+    if any(c in cleaned for c in ("\r", "\n", "\t", " ", ";", "|", "&")):
+        raise ValueError(f"Invalid characters in {label}")
+    return str(ipaddress.ip_address(cleaned))
+
+
+def _validate_username(val: str) -> str:
+    if not isinstance(val, str):
+        raise ValueError("Invalid username")
+    cleaned = val.strip()
+    if not _SAFE_USER_RE.match(cleaned):
+        raise ValueError("Invalid username format")
+    return cleaned
+
+
+def _validate_interface(val: Optional[str]) -> Optional[str]:
+    if val is None or val == "":
+        return None
+    cleaned = str(val).strip()
+    if not _SAFE_INTF_RE.match(cleaned):
+        raise ValueError("Invalid interface name")
+    return cleaned
 
 # Ensure standard output can handle UTF-8 on Windows
 if hasattr(sys.stdout, "reconfigure"):
@@ -193,6 +225,7 @@ class FtdClient:
 
     def check_shun(self, target_ip: str) -> Dict[str, Any]:
         """Checks if a specific IPv4 address is shunned on this firewall."""
+        target_ip = _validate_ip(target_ip, "target IP")
         try:
             with self._connect() as conn:
                 output = conn.send_command(f"show shun {target_ip}", read_timeout=15)
@@ -249,6 +282,7 @@ class FtdClient:
 
     def remove_shun(self, target_ip: str, dry_run: bool = True) -> Dict[str, Any]:
         """Removes a shun for the given IP address ('no shun <target_ip>')."""
+        target_ip = _validate_ip(target_ip, "target IP")
         if dry_run:
             return {
                 "firewallId": self.fw_id,
@@ -452,6 +486,9 @@ class FtdClient:
 
     def bounce_tunnel(self, peer_ip: str, bounce_type: str = "ipsec", dry_run: bool = True) -> Dict[str, Any]:
         """Clears IKE or IPsec security associations for a peer to trigger re-negotiation."""
+        peer_ip = _validate_ip(peer_ip, "peer IP")
+        if bounce_type.lower() not in ("ipsec", "ike", "ikev2"):
+            raise ValueError("Invalid bounce_type (expected ipsec or ike)")
         cmd = f"clear crypto ipsec sa peer {peer_ip}" if bounce_type.lower() == "ipsec" else f"clear crypto ikev2 sa peer {peer_ip}"
         if dry_run:
             return {
@@ -741,7 +778,10 @@ class FtdClient:
 
     def terminate_ra_session(self, target: str, session_type: str = "name", dry_run: bool = True) -> Dict[str, Any]:
         """Disconnects an active AnyConnect session via 'vpn-sessiondb logoff [name|ipaddress] <target>'."""
-        cmd = f"vpn-sessiondb logoff {session_type} {target}"
+        if session_type not in _ALLOWED_SESSION_TYPES:
+            raise ValueError("Invalid session_type (expected 'name' or 'ipaddress')")
+        safe_target = _validate_ip(target, "target IP") if session_type == "ipaddress" else _validate_username(target)
+        cmd = f"vpn-sessiondb logoff {session_type} {safe_target}"
         if dry_run:
             return {
                 "firewallId": self.fw_id,
@@ -784,6 +824,8 @@ class FtdClient:
 
     def ping_target(self, target_ip: str, interface: Optional[str] = None) -> Dict[str, Any]:
         """Executes live ICMP ping directly from the Cisco FTD/ASA appliance to a target peer or IP."""
+        target_ip = _validate_ip(target_ip, "target IP")
+        interface = _validate_interface(interface)
         try:
             with self._connect() as conn:
                 prompt = conn.find_prompt()
